@@ -1,0 +1,649 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../models/game_models.dart';
+import '../services/sound_service.dart';
+
+/// Core physics and game state controller for Screw Puzzle.
+///
+/// Uses a fixed virtual board coordinate system (360 x 480) so hit-testing,
+/// alignment, and pendulum physics behave identically on every screen size.
+class ScrewPuzzleController extends ChangeNotifier {
+  static const double boardWidth = 360.0;
+  static const double boardHeight = 480.0;
+  static const double holeRadius = 15.0;
+  static const double screwTapRadius = 28.0;
+  static const double gravity = 1350.0;
+  static const double _transferDuration = 0.16;
+
+  final SoundService? sound;
+  bool hapticsEnabled;
+
+  /// Optional callback invoked right when a screw is permanently removed via booster.
+  void Function()? onScrewRemovedByBooster;
+
+  late LevelDef currentLevel;
+  late List<BoardHole> holes;
+  late List<PlankState> planks;
+
+  String? selectedHoleId;
+  double selectedLiftProgress = 0.0;
+  ScrewTransferAnim? activeTransfer;
+
+  String? blockedHoleId;
+  double blockedShakeTimer = 0.0;
+
+  String? hintHoleId;
+  double hintTimer = 0.0;
+
+  // Booster states
+  double freezeSecondsRemaining = 0.0;
+  bool isRemoveScrewMode = false;
+  int extraHolesDrilled = 0;
+
+  final List<SparkleParticle> particles = [];
+  final List<FloatingPopup> popups = [];
+  final List<MoveSnapshot> undoStack = [];
+
+  double screenShakeTimer = 0.0;
+  int comboCount = 0;
+  double comboWindowTimer = 0.0;
+  bool lostByBomb = false;
+
+  double remainingSeconds = 60.0;
+  bool isPaused = false;
+  bool isWon = false;
+  bool isLost = false;
+  int movesCount = 0;
+  int planksDropped = 0;
+  double elapsedTime = 0.0;
+
+  final math.Random _rng = math.Random();
+
+  ScrewPuzzleController(
+    LevelDef initialLevel, {
+    this.sound,
+    this.hapticsEnabled = true,
+  }) {
+    loadLevel(initialLevel);
+  }
+
+  bool get canUndo =>
+      undoStack.isNotEmpty && activeTransfer == null && !isWon && !isLost;
+
+  int get totalPlanks => planks.length;
+
+  /// Stars earned based on remaining time ratio (1 to 3 stars).
+  int get earnedStars {
+    if (!isWon) return 0;
+    final ratio = remainingSeconds / currentLevel.timeLimitSeconds;
+    if (ratio >= 0.50) return 3;
+    if (ratio >= 0.20) return 2;
+    return 1;
+  }
+
+  void loadLevel(LevelDef level) {
+    currentLevel = level;
+    holes = level.holes.map((h) => h.copyWith()).toList();
+    planks = level.planks.map((p) => PlankState.fromDef(p)).toList();
+
+    selectedHoleId = null;
+    selectedLiftProgress = 0.0;
+    activeTransfer = null;
+    blockedHoleId = null;
+    blockedShakeTimer = 0.0;
+    hintHoleId = null;
+    hintTimer = 0.0;
+    freezeSecondsRemaining = 0.0;
+    isRemoveScrewMode = false;
+    extraHolesDrilled = 0;
+    screenShakeTimer = 0.0;
+    comboCount = 0;
+    comboWindowTimer = 0.0;
+    lostByBomb = false;
+    particles.clear();
+    popups.clear();
+    undoStack.clear();
+
+    remainingSeconds = level.timeLimitSeconds.toDouble();
+    isPaused = false;
+    isWon = false;
+    isLost = false;
+    movesCount = 0;
+    planksDropped = 0;
+    notifyListeners();
+  }
+
+  void restart() => loadLevel(currentLevel);
+
+  void togglePause() {
+    if (isWon || isLost) return;
+    isPaused = !isPaused;
+    notifyListeners();
+  }
+
+  void setPaused(bool paused) {
+    if (isPaused == paused) return;
+    isPaused = paused;
+    notifyListeners();
+  }
+
+  BoardHole? holeById(String id) {
+    for (final h in holes) {
+      if (h.id == id) return h;
+    }
+    return null;
+  }
+
+  /// Booster 1: Drill an extra unobstructed empty hole along the top row.
+  bool drillExtraHole() {
+    if (isWon || isLost || extraHolesDrilled >= 2) return false;
+    const candidates = [
+      Offset(42, 52),
+      Offset(318, 52),
+      Offset(144, 52),
+      Offset(216, 52),
+    ];
+    for (final pos in candidates) {
+      final tooClose = holes.any((h) => (h.pos - pos).distance < 32.0);
+      if (!tooClose) {
+        extraHolesDrilled++;
+        holes.add(
+          BoardHole(
+            id: 'extra_$extraHolesDrilled',
+            pos: pos,
+            hasScrew: false,
+          ),
+        );
+        _spawnSparkles(pos, 10, const Color(0xFF81D4FA));
+        sound?.playBooster();
+        if (hapticsEnabled) HapticFeedback.mediumImpact();
+        notifyListeners();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Booster 2: Toggle Remove-Screw mode (next tapped screw is permanently removed).
+  void toggleRemoveScrewMode() {
+    if (isWon || isLost) return;
+    isRemoveScrewMode = !isRemoveScrewMode;
+    if (isRemoveScrewMode) {
+      selectedHoleId = null;
+      selectedLiftProgress = 0.0;
+    }
+    notifyListeners();
+  }
+
+  /// Booster 3: Freeze the countdown timer for [seconds].
+  void activateFreeze(double seconds) {
+    if (isWon || isLost) return;
+    freezeSecondsRemaining = math.max(freezeSecondsRemaining, seconds);
+    sound?.playBooster();
+    if (hapticsEnabled) HapticFeedback.mediumImpact();
+    notifyListeners();
+  }
+
+  /// Returns true if [hole] is locked OR covered by solid wood of any active plank.
+  bool isHoleBlocked(BoardHole hole) {
+    if (hole.isLocked) return true;
+    for (final plank in planks) {
+      if (plank.removed) continue;
+      final cosA = math.cos(-plank.angle);
+      final sinA = math.sin(-plank.angle);
+      final dx = hole.pos.dx - plank.center.dx;
+      final dy = hole.pos.dy - plank.center.dy;
+      final lx = dx * cosA - dy * sinA;
+      final ly = dx * sinA + dy * cosA;
+
+      final halfL = plank.def.length / 2.0 + holeRadius * 0.45;
+      final halfW = plank.def.width / 2.0 + holeRadius * 0.45;
+      if (lx.abs() <= halfL && ly.abs() <= halfW) {
+        var aligned = false;
+        for (final hx in plank.def.localHoleX) {
+          final distSq = (lx - hx) * (lx - hx) + ly * ly;
+          if (distSq <= 10.5 * 10.5) {
+            aligned = true;
+            break;
+          }
+        }
+        if (!aligned) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Handles a tap in virtual board coordinates (360 x 480).
+  void onBoardTap(Offset virtualPos) {
+    if (isPaused || isWon || isLost || activeTransfer != null) return;
+
+    BoardHole? closest;
+    double bestDist = screwTapRadius;
+    for (final h in holes) {
+      final d = (h.pos - virtualPos).distance;
+      if (d < bestDist) {
+        bestDist = d;
+        closest = h;
+      }
+    }
+    if (closest == null) return;
+
+    // Remove-Screw booster mode
+    if (isRemoveScrewMode && closest.hasScrew) {
+      _removeScrewPermanently(closest);
+      return;
+    }
+
+    if (closest.hasScrew) {
+      // Ice screw requires tapping twice to shatter ice before unscrewing.
+      if (closest.iceHits > 0) {
+        closest.iceHits--;
+        _spawnSparkles(closest.pos, 10, const Color(0xFF81D4FA));
+        _spawnPopup(
+          closest.pos + const Offset(0, -18),
+          closest.iceHits == 0 ? 'ICE BROKEN!' : 'CRACK!',
+          const Color(0xFF4FC3F7),
+        );
+        sound?.playBlocked();
+        if (hapticsEnabled) HapticFeedback.mediumImpact();
+        notifyListeners();
+        return;
+      }
+
+      if (selectedHoleId == closest.id) {
+        selectedHoleId = null;
+        selectedLiftProgress = 0.0;
+      } else {
+        selectedHoleId = closest.id;
+        selectedLiftProgress = 0.0;
+        hintHoleId = null;
+        hintTimer = 0.0;
+        sound?.playUnscrew();
+        if (hapticsEnabled) HapticFeedback.lightImpact();
+      }
+      notifyListeners();
+      return;
+    }
+
+    // Tapped an empty hole
+    if (selectedHoleId == null) return;
+
+    if (isHoleBlocked(closest)) {
+      blockedHoleId = closest.id;
+      blockedShakeTimer = 0.45;
+      sound?.playBlocked();
+      if (hapticsEnabled) HapticFeedback.vibrate();
+      notifyListeners();
+      return;
+    }
+
+    _executeMove(selectedHoleId!, closest);
+  }
+
+  void _removeScrewPermanently(BoardHole hole) {
+    undoStack.add(
+      MoveSnapshot(
+        holeScrews: {for (final h in holes) h.id: h.hasScrew},
+        holeLocked: {for (final h in holes) h.id: h.isLocked},
+        holeIce: {for (final h in holes) h.id: h.iceHits},
+        holeBombs: {for (final h in holes) h.id: h.bombMovesLeft},
+        planks: planks.map((p) => p.clone()).toList(),
+      ),
+    );
+    _unpinFromAllPlanks(hole.id);
+    hole.hasScrew = false;
+    hole.bombMovesLeft = null;
+    hole.iceHits = 0;
+    isRemoveScrewMode = false;
+    movesCount++;
+    _spawnSparkles(hole.pos, 14, const Color(0xFFFFAB91));
+    sound?.playBooster();
+    if (hapticsEnabled) HapticFeedback.heavyImpact();
+    onScrewRemovedByBooster?.call();
+    notifyListeners();
+  }
+
+  void _unpinFromAllPlanks(String holeId) {
+    for (final plank in planks) {
+      if (plank.removed) continue;
+      final hadPin = plank.attachedPins.remove(holeId) != null;
+      if (hadPin && plank.attachedPins.length == 1) {
+        final pinEntry = plank.attachedPins.entries.first;
+        final localX = pinEntry.value;
+        final rx = -localX * math.cos(plank.angle);
+        if (rx.abs() < 4.0) {
+          plank.omega = (_rng.nextBool() ? 1.0 : -1.0) * 0.45;
+        }
+      }
+    }
+  }
+
+  void _executeMove(String fromHoleId, BoardHole targetHole) {
+    final fromHole = holeById(fromHoleId);
+    if (fromHole == null || !fromHole.hasScrew || targetHole.hasScrew) return;
+
+    undoStack.add(
+      MoveSnapshot(
+        holeScrews: {for (final h in holes) h.id: h.hasScrew},
+        holeLocked: {for (final h in holes) h.id: h.isLocked},
+        holeIce: {for (final h in holes) h.id: h.iceHits},
+        holeBombs: {for (final h in holes) h.id: h.bombMovesLeft},
+        planks: planks.map((p) => p.clone()).toList(),
+      ),
+    );
+
+    if (fromHole.bombMovesLeft != null) {
+      fromHole.bombMovesLeft = null;
+      _spawnPopup(
+        fromHole.pos + const Offset(0, -22),
+        'DEFUSED!',
+        const Color(0xFF66BB6A),
+      );
+    }
+
+    _unpinFromAllPlanks(fromHoleId);
+
+    fromHole.hasScrew = false;
+    movesCount++;
+    hintHoleId = null;
+    hintTimer = 0.0;
+    _spawnSparkles(fromHole.pos, 8, const Color(0xFFFFD54F));
+
+    // Tick down any remaining active Bomb Screws.
+    for (final h in holes) {
+      if (h.hasScrew && h.bombMovesLeft != null) {
+        h.bombMovesLeft = h.bombMovesLeft! - 1;
+        if (h.bombMovesLeft! <= 0) {
+          isLost = true;
+          lostByBomb = true;
+          screenShakeTimer = 0.45;
+          _spawnSparkles(h.pos, 22, const Color(0xFFE53935));
+          _spawnPopup(
+            h.pos + const Offset(0, -24),
+            'BOOM!',
+            const Color(0xFFE53935),
+          );
+          sound?.playLose();
+        }
+      }
+    }
+
+    activeTransfer = ScrewTransferAnim(
+      from: fromHole.pos,
+      to: targetHole.pos,
+      targetHoleId: targetHole.id,
+    );
+    selectedHoleId = null;
+    selectedLiftProgress = 0.0;
+    sound?.playScrewIn();
+    if (hapticsEnabled) HapticFeedback.mediumImpact();
+    notifyListeners();
+  }
+
+  /// Restores the board to the state before the last move.
+  void undo() {
+    if (!canUndo) return;
+    final snap = undoStack.removeLast();
+    for (final h in holes) {
+      h.hasScrew = snap.holeScrews[h.id] ?? false;
+      h.isLocked = snap.holeLocked[h.id] ?? false;
+      h.iceHits = snap.holeIce[h.id] ?? 0;
+      h.bombMovesLeft = snap.holeBombs[h.id];
+    }
+    planks = snap.planks.map((p) => p.clone()).toList();
+    planksDropped = planks.where((p) => p.removed).length;
+    selectedHoleId = null;
+    selectedLiftProgress = 0.0;
+    activeTransfer = null;
+    blockedHoleId = null;
+    blockedShakeTimer = 0.0;
+    isRemoveScrewMode = false;
+    if (hapticsEnabled) HapticFeedback.lightImpact();
+    notifyListeners();
+  }
+
+  /// Highlights a helpful screw on the plank with the fewest remaining pins.
+  void showHint() {
+    if (isPaused || isWon || isLost) return;
+    PlankState? bestPlank;
+    for (final p in planks) {
+      if (p.removed || p.attachedPins.isEmpty) continue;
+      if (bestPlank == null ||
+          p.attachedPins.length < bestPlank.attachedPins.length) {
+        bestPlank = p;
+      }
+    }
+    if (bestPlank != null) {
+      hintHoleId = bestPlank.attachedPins.keys.first;
+      hintTimer = 2.0;
+      notifyListeners();
+    }
+  }
+
+  /// Advances animations, timer, and rigid-body plank physics.
+  void tick(double rawDt) {
+    final dt = rawDt.clamp(0.0, 0.033);
+    if (dt <= 0) return;
+
+    elapsedTime += dt;
+
+    if (isPaused) return;
+
+    var dirty = false;
+
+    if (!isWon && !isLost) {
+      if (freezeSecondsRemaining > 0) {
+        freezeSecondsRemaining = math.max(0.0, freezeSecondsRemaining - dt);
+        dirty = true;
+      } else {
+        remainingSeconds -= dt;
+        if (remainingSeconds <= 0) {
+          remainingSeconds = 0;
+          isLost = true;
+          sound?.playLose();
+          dirty = true;
+        }
+      }
+    }
+
+    if (selectedHoleId != null && selectedLiftProgress < 1.0) {
+      selectedLiftProgress = (selectedLiftProgress + dt * 7.0).clamp(0.0, 1.0);
+      dirty = true;
+    }
+
+    if (blockedShakeTimer > 0) {
+      blockedShakeTimer = math.max(0.0, blockedShakeTimer - dt);
+      if (blockedShakeTimer == 0) blockedHoleId = null;
+      dirty = true;
+    }
+
+    if (hintTimer > 0) {
+      hintTimer = math.max(0.0, hintTimer - dt);
+      if (hintTimer == 0) hintHoleId = null;
+      dirty = true;
+    }
+
+    if (screenShakeTimer > 0) {
+      screenShakeTimer = math.max(0.0, screenShakeTimer - dt);
+      dirty = true;
+    }
+
+    if (comboWindowTimer > 0) {
+      comboWindowTimer = math.max(0.0, comboWindowTimer - dt);
+      if (comboWindowTimer == 0) comboCount = 0;
+    }
+
+    for (var i = popups.length - 1; i >= 0; i--) {
+      final pop = popups[i];
+      pop.life -= dt * 1.1;
+      pop.pos = pop.pos + Offset(0, -42 * dt);
+      if (pop.life <= 0) {
+        popups.removeAt(i);
+      }
+      dirty = true;
+    }
+
+    // Advance active screw transfer animation.
+    final transfer = activeTransfer;
+    if (transfer != null) {
+      transfer.progress += dt / _transferDuration;
+      if (transfer.progress >= 1.0) {
+        final target = holeById(transfer.targetHoleId);
+        if (target != null) {
+          target.hasScrew = true;
+          for (final plank in planks) {
+            if (plank.removed) continue;
+            final cosA = math.cos(-plank.angle);
+            final sinA = math.sin(-plank.angle);
+            final dx = target.pos.dx - plank.center.dx;
+            final dy = target.pos.dy - plank.center.dy;
+            final lx = dx * cosA - dy * sinA;
+            final ly = dx * sinA + dy * cosA;
+            for (final hx in plank.def.localHoleX) {
+              final distSq = (lx - hx) * (lx - hx) + ly * ly;
+              if (distSq <= 10.5 * 10.5) {
+                plank.attachedPins[target.id] = hx;
+                break;
+              }
+            }
+          }
+          _spawnSparkles(target.pos, 6, const Color(0xFFFFF176));
+        }
+        activeTransfer = null;
+      }
+      dirty = true;
+    }
+
+    // Update particles.
+    for (var i = particles.length - 1; i >= 0; i--) {
+      final p = particles[i];
+      p.life -= dt * 2.2;
+      if (p.life <= 0) {
+        particles.removeAt(i);
+      } else {
+        p.pos = p.pos + p.vel * dt;
+        p.vel = Offset(p.vel.dx * 0.96, p.vel.dy + 220 * dt);
+      }
+      dirty = true;
+    }
+
+    // Advance plank physics.
+    for (final plank in planks) {
+      if (plank.removed) continue;
+
+      if (plank.attachedPins.length >= 2) {
+        plank.vx = 0;
+        plank.vy = 0;
+        plank.omega = 0;
+      } else if (plank.attachedPins.length == 1) {
+        final entry = plank.attachedPins.entries.first;
+        final pinHole = holeById(entry.key);
+        if (pinHole != null) {
+          final localX = entry.value;
+          final cosA = math.cos(plank.angle);
+          final sinA = math.sin(plank.angle);
+          final rX = -localX * cosA;
+
+          final len = plank.def.length;
+          final wid = plank.def.width;
+          final inertia = (len * len + wid * wid) / 12.0 + localX * localX;
+          final torque = gravity * rX;
+          final alpha = torque / inertia;
+
+          plank.omega = (plank.omega + alpha * dt) * math.exp(-2.4 * dt);
+          plank.angle += plank.omega * dt;
+
+          final newCos = math.cos(plank.angle);
+          final newSin = math.sin(plank.angle);
+          plank.center = Offset(
+            pinHole.pos.dx - localX * newCos,
+            pinHole.pos.dy - localX * newSin,
+          );
+          if (plank.omega.abs() > 0.002 || alpha.abs() > 0.01) {
+            dirty = true;
+          }
+        }
+      } else {
+        plank.vy += gravity * dt;
+        plank.center = Offset(
+          plank.center.dx + plank.vx * dt,
+          plank.center.dy + plank.vy * dt,
+        );
+        plank.angle += plank.omega * dt;
+        dirty = true;
+
+        if (plank.center.dy > boardHeight + 140) {
+          plank.removed = true;
+          planksDropped++;
+          comboCount++;
+          comboWindowTimer = 2.4;
+          screenShakeTimer = 0.16;
+          sound?.playPlankDrop();
+          _spawnSparkles(
+            Offset(plank.center.dx.clamp(40, boardWidth - 40), boardHeight - 20),
+            12,
+            const Color(0xFFFFD54F),
+          );
+          if (comboCount >= 2) {
+            _spawnPopup(
+              const Offset(boardWidth / 2, 118),
+              'COMBO x$comboCount!',
+              const Color(0xFFFFCA28),
+            );
+          }
+          if (plank.def.hasKey) {
+            for (final h in holes) {
+              if (h.isLocked) {
+                h.isLocked = false;
+                _spawnSparkles(h.pos, 14, const Color(0xFFFFF176));
+                _spawnPopup(
+                  h.pos + const Offset(0, -20),
+                  'UNLOCKED!',
+                  const Color(0xFFFFD54F),
+                );
+              }
+            }
+            sound?.playChest();
+          }
+        }
+      }
+    }
+
+    // Check win condition.
+    if (!isWon && planks.isNotEmpty && planks.every((p) => p.removed)) {
+      isWon = true;
+      sound?.playWin();
+      if (hapticsEnabled) HapticFeedback.heavyImpact();
+      dirty = true;
+    }
+
+    if (dirty || !isWon && !isLost) {
+      notifyListeners();
+    }
+  }
+
+  void _spawnPopup(Offset pos, String text, Color color) {
+    popups.add(FloatingPopup(pos: pos, text: text, color: color));
+  }
+
+  void _spawnSparkles(Offset origin, int count, Color color) {
+    for (var i = 0; i < count; i++) {
+      final angle = _rng.nextDouble() * math.pi * 2;
+      final speed = 55 + _rng.nextDouble() * 120;
+      particles.add(
+        SparkleParticle(
+          pos: origin,
+          vel: Offset(math.cos(angle) * speed, math.sin(angle) * speed - 40),
+          life: 0.75 + _rng.nextDouble() * 0.25,
+          size: 3.0 + _rng.nextDouble() * 3.5,
+          color: color,
+        ),
+      );
+    }
+  }
+}
