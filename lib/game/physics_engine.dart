@@ -16,7 +16,7 @@ class ScrewPuzzleController extends ChangeNotifier {
   static const double holeRadius = 15.0;
   static const double screwTapRadius = 28.0;
   static const double gravity = 1350.0;
-  static const double _transferDuration = 0.16;
+  static const double _transferDuration = 0.12;
 
   final SoundService? sound;
   bool hapticsEnabled;
@@ -191,7 +191,7 @@ class ScrewPuzzleController extends ChangeNotifier {
   bool isHoleBlocked(BoardHole hole) {
     if (hole.isLocked) return true;
     for (final plank in planks) {
-      if (plank.removed) continue;
+      if (plank.removed || plank.attachedPins.isEmpty) continue;
       final cosA = math.cos(-plank.angle);
       final sinA = math.sin(-plank.angle);
       final dx = hole.pos.dx - plank.center.dx;
@@ -497,7 +497,7 @@ class ScrewPuzzleController extends ChangeNotifier {
         if (target != null) {
           target.hasScrew = true;
           for (final plank in planks) {
-            if (plank.removed) continue;
+            if (plank.removed || plank.attachedPins.length < 2) continue;
             final cosA = math.cos(-plank.angle);
             final sinA = math.sin(-plank.angle);
             final dx = target.pos.dx - plank.center.dx;

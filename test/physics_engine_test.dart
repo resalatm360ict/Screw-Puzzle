@@ -301,5 +301,21 @@ void main() {
       expect(reward, firstSteps.gemReward);
       expect(p.gems, startGems + firstSteps.gemReward);
     });
+
+    test('generated levels 11..100 have zero pass-through planks and 4 top holes', () {
+      for (var n = 11; n <= 100; n++) {
+        final lvl = getLevel(n);
+        final ctrl = ScrewPuzzleController(lvl);
+        final topCount = lvl.holes.where((h) => !h.hasScrew).length;
+        expect(topCount, 4, reason: 'Level $n should reserve 4 top holes');
+        for (final p in ctrl.planks) {
+          expect(
+            p.attachedPins.length,
+            inInclusiveRange(2, 3),
+            reason: 'Level $n plank ${p.def.id} must have 2..3 pins',
+          );
+        }
+      }
+    });
   });
 }

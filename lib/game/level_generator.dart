@@ -37,18 +37,14 @@ LevelDef getLevel(int levelNumber) {
     targetPlanks = (targetPlanks - 1).clamp(5, 14);
   }
 
-  // Reserve 3 (or 4 for dense levels) completely unobstructed top empty holes.
-  final topHoles = <String, Offset>{};
-  if (targetPlanks >= 12) {
-    topHoles['t1'] = const Offset(76, 52);
-    topHoles['t2'] = const Offset(145, 52);
-    topHoles['t3'] = const Offset(215, 52);
-    topHoles['t4'] = const Offset(284, 52);
-  } else {
-    topHoles['t1'] = const Offset(108, 52);
-    topHoles['t2'] = const Offset(180, 52);
-    topHoles['t3'] = const Offset(252, 52);
-  }
+  // Reserve 4 completely unobstructed top empty holes on all generated levels
+  // so players always have plenty of parking room and never soft-lock.
+  final topHoles = <String, Offset>{
+    't1': const Offset(76, 52),
+    't2': const Offset(145, 52),
+    't3': const Offset(215, 52),
+    't4': const Offset(284, 52),
+  };
 
   final templateIndex = (n + rng.nextInt(3)) % 8;
   final _TemplateBuild build;
@@ -79,16 +75,25 @@ LevelDef getLevel(int levelNumber) {
       break;
   }
 
-  // Deduplicate planks by canonical sorted hole ID set and enforce 2..3 pins.
+  // Deduplicate planks by canonical sorted hole ID set, enforce 2..3 pins,
+  // and reject any plank that would pass over an unrelated active hole.
   final usedHoleIds = <String>{};
   final seenPinSets = <String>{};
   final validSpecs = <List<String>>[];
+
+  final plankWidth = targetPlanks >= 12 ? 29.0 : 32.0;
 
   for (final ids in build.plankHoleLists) {
     if (ids.length < 2 || ids.length > 3) continue;
     if (!ids.every((id) => build.holes.containsKey(id))) continue;
     final key = (List<String>.from(ids)..sort()).join('|');
     if (seenPinSets.contains(key)) continue;
+
+    final candidateAll = {...usedHoleIds, ...ids};
+    if (_passesThroughUnrelatedHole(ids, build.holes, candidateAll, plankWidth)) {
+      continue;
+    }
+
     seenPinSets.add(key);
     validSpecs.add(ids);
     usedHoleIds.addAll(ids);
@@ -177,6 +182,41 @@ LevelDef getLevel(int levelNumber) {
     holes: holes,
     planks: planks,
   );
+}
+
+bool _passesThroughUnrelatedHole(
+  List<String> ids,
+  Map<String, Offset> allHoles,
+  Set<String> activeIds,
+  double width,
+) {
+  final first = allHoles[ids.first]!;
+  final last = allHoles[ids.last]!;
+  final dx = last.dx - first.dx;
+  final dy = last.dy - first.dy;
+  final span = math.sqrt(dx * dx + dy * dy);
+  if (span < 1.0) return true;
+  final angle = math.atan2(dy, dx);
+  final center = Offset((first.dx + last.dx) / 2, (first.dy + last.dy) / 2);
+  final length = span + 44.0; // endPadding 22 * 2
+  final cosA = math.cos(-angle);
+  final sinA = math.sin(-angle);
+  final halfL = length / 2.0 + 10.0;
+  final halfW = width / 2.0 + 10.0;
+
+  final ownSet = ids.toSet();
+  for (final otherId in activeIds) {
+    if (ownSet.contains(otherId)) continue;
+    final p = allHoles[otherId]!;
+    final rx = p.dx - center.dx;
+    final ry = p.dy - center.dy;
+    final lx = rx * cosA - ry * sinA;
+    final ly = rx * sinA + ry * cosA;
+    if (lx.abs() <= halfL && ly.abs() <= halfW) {
+      return true;
+    }
+  }
+  return false;
 }
 
 class _TemplateBuild {
