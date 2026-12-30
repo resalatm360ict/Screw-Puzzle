@@ -126,7 +126,7 @@ class _GameScreenState extends State<GameScreen>
     });
   }
 
-  void _handleBoardTap(TapDownDetails details, BoxConstraints constraints) {
+  Offset _toVirtualPos(Offset localPosition, BoxConstraints constraints) {
     final size = Size(constraints.maxWidth, constraints.maxHeight);
     final scaleX = size.width / ScrewPuzzleController.boardWidth;
     final scaleY = size.height / ScrewPuzzleController.boardHeight;
@@ -134,9 +134,9 @@ class _GameScreenState extends State<GameScreen>
     final offsetX = (size.width - ScrewPuzzleController.boardWidth * scale) / 2;
     final offsetY = (size.height - ScrewPuzzleController.boardHeight * scale) / 2;
 
-    final vx = (details.localPosition.dx - offsetX) / scale;
-    final vy = (details.localPosition.dy - offsetY) / scale;
-    _controller.onBoardTap(Offset(vx, vy));
+    final vx = (localPosition.dx - offsetX) / scale;
+    final vy = (localPosition.dy - offsetY) / scale;
+    return Offset(vx, vy);
   }
 
   void _showPauseDialog() {
@@ -542,9 +542,19 @@ class _GameScreenState extends State<GameScreen>
                       Expanded(
                         child: LayoutBuilder(
                           builder: (context, constraints) {
-                            return GestureDetector(
+                            return Listener(
                               behavior: HitTestBehavior.opaque,
-                              onTapDown: (d) => _handleBoardTap(d, constraints),
+                              onPointerDown: (e) => _controller.onPointerDown(
+                                _toVirtualPos(e.localPosition, constraints),
+                              ),
+                              onPointerMove: (e) => _controller.onPointerMove(
+                                _toVirtualPos(e.localPosition, constraints),
+                              ),
+                              onPointerUp: (e) => _controller.onPointerUp(
+                                _toVirtualPos(e.localPosition, constraints),
+                              ),
+                              onPointerCancel: (_) =>
+                                  _controller.onPointerCancel(),
                               child: CustomPaint(
                                 size: Size(
                                   constraints.maxWidth,

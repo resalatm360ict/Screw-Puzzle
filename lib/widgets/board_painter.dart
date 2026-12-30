@@ -366,7 +366,17 @@ class BoardPainter extends CustomPainter {
         );
       }
 
-      if (isSelected) {
+      if (isSelected && controller.dragVirtualPos != null) {
+        final dragPos = controller.dragVirtualPos!;
+        canvas.drawCircle(
+          dragPos,
+          20.0,
+          Paint()
+            ..color = const Color(0x55FFE082)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
+        );
+        _drawPhillipsScrewHead(canvas, dragPos, 15.5, 0.2);
+      } else if (isSelected) {
         _drawLiftedScrew(canvas, hole.pos, controller.selectedLiftProgress);
       } else {
         _drawPhillipsScrewHead(canvas, hole.pos, 13.5, 0.0);

@@ -317,5 +317,29 @@ void main() {
         }
       }
     });
+
+    test('drag-and-drop moves screw to empty hole cleanly', () {
+      final ctrl = ScrewPuzzleController(kLevels[0]);
+      final src = ctrl.holeById('a1')!;
+      final dst = ctrl.holeById('t1')!;
+
+      ctrl.onPointerDown(src.pos);
+      expect(ctrl.selectedHoleId, 'a1');
+      ctrl.onPointerMove(dst.pos);
+      expect(ctrl.dragVirtualPos, dst.pos);
+      ctrl.onPointerUp(dst.pos);
+      expect(src.hasScrew, isFalse);
+      expect(ctrl.dragVirtualPos, isNull);
+    });
+
+    test('rapid consecutive taps fast-complete in-flight transfers', () {
+      final ctrl = ScrewPuzzleController(kLevels[0]);
+      ctrl.onPointerDown(ctrl.holeById('a1')!.pos);
+      ctrl.onPointerDown(ctrl.holeById('t1')!.pos);
+      // Immediately start next tap without waiting for transfer animation
+      ctrl.onPointerDown(ctrl.holeById('a2')!.pos);
+      expect(ctrl.holeById('t1')!.hasScrew, isTrue);
+      expect(ctrl.selectedHoleId, 'a2');
+    });
   });
 }

@@ -14,7 +14,7 @@ class ScrewPuzzleController extends ChangeNotifier {
   static const double boardWidth = 360.0;
   static const double boardHeight = 480.0;
   static const double holeRadius = 15.0;
-  static const double screwTapRadius = 28.0;
+  static const double screwTapRadius = 36.0;
   static const double gravity = 1350.0;
   static const double _transferDuration = 0.12;
 
@@ -30,6 +30,7 @@ class ScrewPuzzleController extends ChangeNotifier {
 
   String? selectedHoleId;
   double selectedLiftProgress = 0.0;
+  Offset? dragVirtualPos;
   ScrewTransferAnim? activeTransfer;
 
   String? blockedHoleId;
@@ -91,6 +92,7 @@ class ScrewPuzzleController extends ChangeNotifier {
 
     selectedHoleId = null;
     selectedLiftProgress = 0.0;
+    dragVirtualPos = null;
     activeTransfer = null;
     blockedHoleId = null;
     blockedShakeTimer = 0.0;
@@ -187,7 +189,8 @@ class ScrewPuzzleController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Returns true if [hole] is locked OR covered by solid wood of any active plank.
+  /// Returns true if [hole] is locked OR covered by solid wood of any active plank
+  /// using exact rounded-capsule (stadium) geometry.
   bool isHoleBlocked(BoardHole hole) {
     if (hole.isLocked) return true;
     for (final plank in planks) {
@@ -199,13 +202,14 @@ class ScrewPuzzleController extends ChangeNotifier {
       final lx = dx * cosA - dy * sinA;
       final ly = dx * sinA + dy * cosA;
 
-      final halfL = plank.def.length / 2.0 + holeRadius * 0.45;
-      final halfW = plank.def.width / 2.0 + holeRadius * 0.45;
-      if (lx.abs() <= halfL && ly.abs() <= halfW) {
+      final halfSpan = math.max(0.0, (plank.def.length - plank.def.width) / 2.0);
+      final cx = lx.clamp(-halfSpan, halfSpan);
+      final dist = math.sqrt((lx - cx) * (lx - cx) + ly * ly);
+      if (dist <= plank.def.width / 2.0 + 1.0) {
         var aligned = false;
         for (final hx in plank.def.localHoleX) {
           final distSq = (lx - hx) * (lx - hx) + ly * ly;
-          if (distSq <= 10.5 * 10.5) {
+          if (distSq <= 13.5 * 13.5) {
             aligned = true;
             break;
           }
@@ -216,6 +220,88 @@ class ScrewPuzzleController extends ChangeNotifier {
       }
     }
     return false;
+  }
+
+  /// Unified pointer-down handler: fast-completes any in-flight transfer so
+  /// rapid taps are never dropped.
+  void onPointerDown(Offset virtualPos) {
+    if (activeTransfer != null) {
+      _completeActiveTransfer();
+    }
+    onBoardTap(virtualPos);
+  }
+
+  /// Tracks finger position while dragging a selected screw.
+  void onPointerMove(Offset virtualPos) {
+    if (isPaused || isWon || isLost) return;
+    if (selectedHoleId != null) {
+      dragVirtualPos = virtualPos;
+      notifyListeners();
+    }
+  }
+
+  /// Drops a dragged screw onto the nearest empty hole if valid.
+  void onPointerUp(Offset virtualPos) {
+    if (dragVirtualPos == null) return;
+    final fromId = selectedHoleId;
+    dragVirtualPos = null;
+    if (fromId != null && !isPaused && !isWon && !isLost) {
+      BoardHole? closest;
+      double bestDist = screwTapRadius;
+      for (final h in holes) {
+        final d = (h.pos - virtualPos).distance;
+        if (d < bestDist) {
+          bestDist = d;
+          closest = h;
+        }
+      }
+      if (closest != null && !closest.hasScrew && closest.id != fromId) {
+        if (isHoleBlocked(closest)) {
+          blockedHoleId = closest.id;
+          blockedShakeTimer = 0.45;
+          sound?.playBlocked();
+          if (hapticsEnabled) HapticFeedback.vibrate();
+        } else {
+          _executeMove(fromId, closest);
+          return;
+        }
+      }
+    }
+    notifyListeners();
+  }
+
+  void onPointerCancel() {
+    if (dragVirtualPos != null) {
+      dragVirtualPos = null;
+      notifyListeners();
+    }
+  }
+
+  void _completeActiveTransfer() {
+    final transfer = activeTransfer;
+    if (transfer == null) return;
+    final target = holeById(transfer.targetHoleId);
+    if (target != null) {
+      target.hasScrew = true;
+      for (final plank in planks) {
+        if (plank.removed || plank.attachedPins.length < 2) continue;
+        final cosA = math.cos(-plank.angle);
+        final sinA = math.sin(-plank.angle);
+        final dx = target.pos.dx - plank.center.dx;
+        final dy = target.pos.dy - plank.center.dy;
+        final lx = dx * cosA - dy * sinA;
+        final ly = dx * sinA + dy * cosA;
+        for (final hx in plank.def.localHoleX) {
+          final distSq = (lx - hx) * (lx - hx) + ly * ly;
+          if (distSq <= 10.5 * 10.5) {
+            plank.attachedPins[target.id] = hx;
+            break;
+          }
+        }
+      }
+      _spawnSparkles(target.pos, 6, const Color(0xFFFFF176));
+    }
+    activeTransfer = null;
   }
 
   /// Handles a tap in virtual board coordinates (360 x 480).
@@ -399,6 +485,7 @@ class ScrewPuzzleController extends ChangeNotifier {
     planksDropped = planks.where((p) => p.removed).length;
     selectedHoleId = null;
     selectedLiftProgress = 0.0;
+    dragVirtualPos = null;
     activeTransfer = null;
     blockedHoleId = null;
     blockedShakeTimer = 0.0;
@@ -493,28 +580,7 @@ class ScrewPuzzleController extends ChangeNotifier {
     if (transfer != null) {
       transfer.progress += dt / _transferDuration;
       if (transfer.progress >= 1.0) {
-        final target = holeById(transfer.targetHoleId);
-        if (target != null) {
-          target.hasScrew = true;
-          for (final plank in planks) {
-            if (plank.removed || plank.attachedPins.length < 2) continue;
-            final cosA = math.cos(-plank.angle);
-            final sinA = math.sin(-plank.angle);
-            final dx = target.pos.dx - plank.center.dx;
-            final dy = target.pos.dy - plank.center.dy;
-            final lx = dx * cosA - dy * sinA;
-            final ly = dx * sinA + dy * cosA;
-            for (final hx in plank.def.localHoleX) {
-              final distSq = (lx - hx) * (lx - hx) + ly * ly;
-              if (distSq <= 10.5 * 10.5) {
-                plank.attachedPins[target.id] = hx;
-                break;
-              }
-            }
-          }
-          _spawnSparkles(target.pos, 6, const Color(0xFFFFF176));
-        }
-        activeTransfer = null;
+        _completeActiveTransfer();
       }
       dirty = true;
     }
