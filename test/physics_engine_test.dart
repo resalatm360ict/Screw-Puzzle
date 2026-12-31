@@ -1,10 +1,12 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:screw_puzzle/game/achievements.dart';
+import 'package:screw_puzzle/game/daily_tasks.dart';
 import 'package:screw_puzzle/game/level_generator.dart';
 import 'package:screw_puzzle/game/levels.dart';
 import 'package:screw_puzzle/game/physics_engine.dart';
 import 'package:screw_puzzle/game/skins.dart';
 import 'package:screw_puzzle/game/worlds.dart';
+import 'package:screw_puzzle/models/game_models.dart';
 import 'package:screw_puzzle/services/progress_service.dart';
 
 void main() {
@@ -25,6 +27,11 @@ void main() {
       for (final n in levelsToCheck) {
         final level = getLevel(n);
         expect(level.number, n);
+        expect(
+          level.holes.map((h) => h.id).toSet().length,
+          level.holes.length,
+          reason: 'Level $n must have unique hole IDs',
+        );
 
         // Deterministic output check for generated levels
         if (n > kLevels.length) {
@@ -325,6 +332,10 @@ void main() {
 
       ctrl.onPointerDown(src.pos);
       expect(ctrl.selectedHoleId, 'a1');
+      // Small jitter (< 14px) should NOT enter drag mode
+      ctrl.onPointerMove(src.pos + const Offset(5, 5));
+      expect(ctrl.dragVirtualPos, isNull);
+      // Intentional drag (> 14px) enters drag mode and drops cleanly
       ctrl.onPointerMove(dst.pos);
       expect(ctrl.dragVirtualPos, dst.pos);
       ctrl.onPointerUp(dst.pos);
@@ -340,6 +351,63 @@ void main() {
       ctrl.onPointerDown(ctrl.holeById('a2')!.pos);
       expect(ctrl.holeById('t1')!.hasScrew, isTrue);
       expect(ctrl.selectedHoleId, 'a2');
+    });
+
+    test('Level 11 top-right screw moves cleanly to top-right empty hole', () {
+      final ctrl = ScrewPuzzleController(getLevel(11));
+      final src = ctrl.holes.firstWhere(
+        (h) => h.hasScrew && (h.pos - const Offset(290, 154)).distance < 5,
+      );
+      final dst = ctrl.holes.firstWhere(
+        (h) => !h.hasScrew && (h.pos - const Offset(284, 52)).distance < 5,
+      );
+
+      ctrl.onPointerDown(src.pos);
+      expect(ctrl.selectedHoleId, src.id);
+      ctrl.onPointerUp(src.pos);
+
+      ctrl.onPointerDown(dst.pos);
+      ctrl.onPointerUp(dst.pos);
+      for (var i = 0; i < 15; i++) {
+        ctrl.tick(0.02);
+      }
+
+      expect(src.hasScrew, isFalse);
+      expect(dst.hasScrew, isTrue);
+    });
+
+    test('daily tasks rotate across consecutive days', () {
+      final d1 = getDailyTasksForDate(DateTime(2026, 12, 31));
+      final d2 = getDailyTasksForDate(DateTime(2027, 1, 1));
+      expect(d1.length, 3);
+      expect(d2.length, 3);
+      expect(d1.map((t) => t.id).toSet().length, 3);
+      expect(
+        d1.map((t) => t.id).join(','),
+        isNot(equals(d2.map((t) => t.id).join(','))),
+      );
+
+      final c1 = getDailyChallengeLevel(DateTime(2026, 12, 31));
+      final c2 = getDailyChallengeLevel(DateTime(2027, 1, 1));
+      expect(c1.planks.length != c2.planks.length || c1.holes.length != c2.holes.length, isTrue);
+    });
+
+    test('smart hint sets both source screw and empty target hole', () {
+      final ctrl = ScrewPuzzleController(kLevels[0]);
+      ctrl.showHint();
+      expect(ctrl.hintHoleId, isNotNull);
+      expect(ctrl.hintTargetHoleId, isNotNull);
+      expect(ctrl.holeById(ctrl.hintTargetHoleId!)!.hasScrew, isFalse);
+    });
+
+    test('World 2+ levels include varied PlankShape geometry', () {
+      final shapes = <PlankShape>{};
+      for (var n = 16; n <= 30; n++) {
+        for (final p in getLevel(n).planks) {
+          shapes.add(p.shape);
+        }
+      }
+      expect(shapes.length, greaterThanOrEqualTo(2));
     });
   });
 }

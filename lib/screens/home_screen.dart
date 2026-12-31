@@ -39,13 +39,22 @@ class _HomeScreenState extends State<HomeScreen> {
   void _openLevel(int levelNumber) {
     final safeNum = levelNumber < 1 ? 1 : levelNumber;
     widget.progress.setCurrentLevel(safeNum);
+    widget.sound.startMusic();
     Navigator.of(context)
         .push(
-      MaterialPageRoute(
-        builder: (_) => GameScreen(
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 280),
+        pageBuilder: (_, __, ___) => GameScreen(
           initialLevelNumber: safeNum,
           progress: widget.progress,
           sound: widget.sound,
+        ),
+        transitionsBuilder: (_, anim, __, child) => FadeTransition(
+          opacity: anim,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.96, end: 1.0).animate(anim),
+            child: child,
+          ),
         ),
       ),
     )
@@ -306,8 +315,111 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const WoodenBadge(text: 'DAILY REWARDS', fontSize: 18),
-                const SizedBox(height: 14),
+                const WoodenBadge(text: 'DAILY TASKS', fontSize: 18),
+                const SizedBox(height: 10),
+                ...widget.progress.todaysTasks.map((task) {
+                  final cur = widget.progress
+                      .progressForDailyTask(task)
+                      .clamp(0, task.target);
+                  final claimed =
+                      widget.progress.claimedDailyTasks.contains(task.id);
+                  final ready = !claimed && cur >= task.target;
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ready
+                          ? const Color(0xFFFFECB3)
+                          : (claimed
+                              ? const Color(0xFFE0F2E1)
+                              : const Color(0xFFF3E5C8)),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: ready
+                            ? const Color(0xFFFF9800)
+                            : const Color(0xFFC59B62),
+                        width: ready ? 2 : 1.4,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${task.title} ($cur/${task.target})',
+                                style: const TextStyle(
+                                  color: WoodTheme.textDark,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              LinearProgressIndicator(
+                                value: cur / task.target,
+                                minHeight: 5,
+                                backgroundColor: const Color(0xFFCBB68E),
+                                color: const Color(0xFFFF9800),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (claimed)
+                          const Icon(Icons.check_circle,
+                              color: Color(0xFF2E7D32), size: 20)
+                        else if (ready)
+                          ElevatedButton(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFFF9800),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                            ),
+                            onPressed: () async {
+                              final r =
+                                  await widget.progress.claimDailyTask(task);
+                              if (r != null) {
+                                widget.sound.playChest();
+                                setDlg(() {});
+                                if (mounted) {
+                                  setState(() => _confettiKey++);
+                                }
+                              }
+                            },
+                            child: const Text(
+                              'CLAIM',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                          )
+                        else
+                          Text(
+                            task.gemReward > 0
+                                ? '+${task.coinReward}c +${task.gemReward}g'
+                                : '+${task.coinReward}c',
+                            style: const TextStyle(
+                              color: Color(0xFFE65100),
+                              fontSize: 10,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                      ],
+                    ),
+                  );
+                }),
+                const SizedBox(height: 8),
+                const Divider(height: 1),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -722,6 +834,25 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 16),
                 SwitchListTile(
                   title: const Text(
+                    'Background Music',
+                    style: TextStyle(
+                      color: WoodTheme.textDark,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  activeThumbColor: const Color(0xFF7CB342),
+                  value: widget.progress.musicEnabled,
+                  onChanged: (_) async {
+                    await widget.progress.toggleMusic();
+                    await widget.sound.setMusicEnabled(
+                      widget.progress.musicEnabled,
+                    );
+                    setDlgState(() {});
+                    if (mounted) setState(() {});
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text(
                     'Sound Effects',
                     style: TextStyle(
                       color: WoodTheme.textDark,
@@ -783,8 +914,9 @@ class _HomeScreenState extends State<HomeScreen> {
     final starsInWorld = widget.progress.starsInWorld(_viewedWorld);
     final starRatio = (starsInWorld / kMaxStarsPerWorld).clamp(0.0, 1.0);
     final worldChestReady = widget.progress.canClaimWorldChest(_viewedWorld);
-    final maxViewableWorld =
-        worldNumberForLevel(widget.progress.highestUnlockedLevel) + 1;
+    final maxViewableWorld = ProgressService.unlockAllLevelsForTesting
+        ? 999
+        : worldNumberForLevel(widget.progress.highestUnlockedLevel) + 1;
     final nextMilestone = widget.progress.nextMilestoneLevel;
     final canClaimMilestone = widget.progress.canClaimMilestone;
 
@@ -879,7 +1011,10 @@ class _HomeScreenState extends State<HomeScreen> {
                           icon: Icons.card_giftcard_rounded,
                           size: 38,
                           tooltip: 'Daily Rewards',
-                          badge: widget.progress.canClaimDailyReward ? '!' : null,
+                          badge: (widget.progress.canClaimDailyReward ||
+                                  widget.progress.claimableDailyTaskCount > 0)
+                              ? '!'
+                              : null,
                           onTap: _showDailyRewardsDialog,
                         ),
                         const SizedBox(width: 6),

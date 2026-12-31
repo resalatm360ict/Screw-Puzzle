@@ -14,7 +14,7 @@ class ScrewPuzzleController extends ChangeNotifier {
   static const double boardWidth = 360.0;
   static const double boardHeight = 480.0;
   static const double holeRadius = 15.0;
-  static const double screwTapRadius = 36.0;
+  static const double screwTapRadius = 26.0;
   static const double gravity = 1350.0;
   static const double _transferDuration = 0.12;
 
@@ -31,12 +31,15 @@ class ScrewPuzzleController extends ChangeNotifier {
   String? selectedHoleId;
   double selectedLiftProgress = 0.0;
   Offset? dragVirtualPos;
+  Offset? _pointerDownPos;
+  bool _isDragging = false;
   ScrewTransferAnim? activeTransfer;
 
   String? blockedHoleId;
   double blockedShakeTimer = 0.0;
 
   String? hintHoleId;
+  String? hintTargetHoleId;
   double hintTimer = 0.0;
 
   // Booster states
@@ -93,10 +96,13 @@ class ScrewPuzzleController extends ChangeNotifier {
     selectedHoleId = null;
     selectedLiftProgress = 0.0;
     dragVirtualPos = null;
+    _pointerDownPos = null;
+    _isDragging = false;
     activeTransfer = null;
     blockedHoleId = null;
     blockedShakeTimer = 0.0;
     hintHoleId = null;
+    hintTargetHoleId = null;
     hintTimer = 0.0;
     freezeSecondsRemaining = 0.0;
     isRemoveScrewMode = false;
@@ -225,26 +231,37 @@ class ScrewPuzzleController extends ChangeNotifier {
   /// Unified pointer-down handler: fast-completes any in-flight transfer so
   /// rapid taps are never dropped.
   void onPointerDown(Offset virtualPos) {
+    _pointerDownPos = virtualPos;
+    _isDragging = false;
     if (activeTransfer != null) {
       _completeActiveTransfer();
     }
     onBoardTap(virtualPos);
   }
 
-  /// Tracks finger position while dragging a selected screw.
+  /// Tracks finger position while dragging a selected screw (after 14px threshold
+  /// so normal finger jitter during a tap never triggers an accidental drag).
   void onPointerMove(Offset virtualPos) {
     if (isPaused || isWon || isLost) return;
-    if (selectedHoleId != null) {
-      dragVirtualPos = virtualPos;
-      notifyListeners();
+    if (selectedHoleId != null && _pointerDownPos != null) {
+      if (!_isDragging && (virtualPos - _pointerDownPos!).distance > 14.0) {
+        _isDragging = true;
+      }
+      if (_isDragging) {
+        dragVirtualPos = virtualPos;
+        notifyListeners();
+      }
     }
   }
 
   /// Drops a dragged screw onto the nearest empty hole if valid.
   void onPointerUp(Offset virtualPos) {
-    if (dragVirtualPos == null) return;
+    final wasDragging = _isDragging && dragVirtualPos != null;
     final fromId = selectedHoleId;
     dragVirtualPos = null;
+    _pointerDownPos = null;
+    _isDragging = false;
+    if (!wasDragging) return;
     if (fromId != null && !isPaused && !isWon && !isLost) {
       BoardHole? closest;
       double bestDist = screwTapRadius;
@@ -271,8 +288,10 @@ class ScrewPuzzleController extends ChangeNotifier {
   }
 
   void onPointerCancel() {
-    if (dragVirtualPos != null) {
+    if (dragVirtualPos != null || _pointerDownPos != null || _isDragging) {
       dragVirtualPos = null;
+      _pointerDownPos = null;
+      _isDragging = false;
       notifyListeners();
     }
   }
@@ -437,6 +456,7 @@ class ScrewPuzzleController extends ChangeNotifier {
     fromHole.hasScrew = false;
     movesCount++;
     hintHoleId = null;
+    hintTargetHoleId = null;
     hintTimer = 0.0;
     _spawnSparkles(fromHole.pos, 8, const Color(0xFFFFD54F));
 
@@ -486,6 +506,8 @@ class ScrewPuzzleController extends ChangeNotifier {
     selectedHoleId = null;
     selectedLiftProgress = 0.0;
     dragVirtualPos = null;
+    _pointerDownPos = null;
+    _isDragging = false;
     activeTransfer = null;
     blockedHoleId = null;
     blockedShakeTimer = 0.0;
@@ -507,7 +529,14 @@ class ScrewPuzzleController extends ChangeNotifier {
     }
     if (bestPlank != null) {
       hintHoleId = bestPlank.attachedPins.keys.first;
-      hintTimer = 2.0;
+      hintTargetHoleId = null;
+      for (final h in holes) {
+        if (!h.hasScrew && !isHoleBlocked(h)) {
+          hintTargetHoleId = h.id;
+          break;
+        }
+      }
+      hintTimer = 2.6;
       notifyListeners();
     }
   }
@@ -551,7 +580,10 @@ class ScrewPuzzleController extends ChangeNotifier {
 
     if (hintTimer > 0) {
       hintTimer = math.max(0.0, hintTimer - dt);
-      if (hintTimer == 0) hintHoleId = null;
+      if (hintTimer == 0) {
+        hintHoleId = null;
+        hintTargetHoleId = null;
+      }
       dirty = true;
     }
 

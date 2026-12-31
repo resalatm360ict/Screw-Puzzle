@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'screens/home_screen.dart';
+import 'screens/splash_screen.dart';
 import 'services/progress_service.dart';
 import 'services/sound_service.dart';
 import 'widgets/wooden_ui.dart';
@@ -14,7 +14,9 @@ Future<void> main() async {
   ]);
   final progress = ProgressService();
   await progress.load();
-  final sound = SoundService()..enabled = progress.soundEnabled;
+  final sound = SoundService()
+    ..enabled = progress.soundEnabled
+    ..musicEnabled = progress.musicEnabled;
   runApp(ScrewPuzzleApp(progress: progress, sound: sound));
 }
 
@@ -38,7 +40,7 @@ class ScrewPuzzleApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFD89E4A)),
         useMaterial3: true,
       ),
-      home: HomeScreen(progress: progress, sound: sound),
+      home: SplashScreen(progress: progress, sound: sound),
     );
   }
 }

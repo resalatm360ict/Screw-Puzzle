@@ -4,6 +4,9 @@ import 'dart:ui';
 /// Visual wood material styles used for planks.
 enum WoodStyle { mahogany, oak, honey, cedar }
 
+/// Visual shape silhouette for wooden pieces (World 2+ introduces plate & triangle).
+enum PlankShape { bar, plate, triangle }
+
 /// A circular hole drilled into the wooden backing board.
 class BoardHole {
   final String id;
@@ -51,6 +54,7 @@ class PlankDef {
   final List<double> localHoleX;
   final List<String> initialHoleIds;
   final bool hasKey;
+  final PlankShape shape;
 
   const PlankDef({
     required this.id,
@@ -63,6 +67,7 @@ class PlankDef {
     required this.localHoleX,
     required this.initialHoleIds,
     this.hasKey = false,
+    this.shape = PlankShape.bar,
   });
 
   /// Constructs a plank whose holes align *exactly* with the given board holes.
@@ -75,6 +80,7 @@ class PlankDef {
     double width = 34.0,
     double endPadding = 22.0,
     bool hasKey = false,
+    PlankShape shape = PlankShape.bar,
   }) {
     assert(holeIds.length >= 2, 'Plank must span at least 2 holes');
     final first = holePositions[holeIds.first]!;
@@ -106,6 +112,7 @@ class PlankDef {
       localHoleX: localX,
       initialHoleIds: List<String>.unmodifiable(holeIds),
       hasKey: hasKey,
+      shape: shape,
     );
   }
 }

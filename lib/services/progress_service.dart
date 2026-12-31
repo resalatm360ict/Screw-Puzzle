@@ -1,6 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../game/achievements.dart';
+import '../game/daily_tasks.dart';
 import '../game/skins.dart';
 import '../game/worlds.dart';
 
@@ -24,6 +25,7 @@ class ProgressService {
   static const String _gemsKey = 'player_gems';
   static const String _hapticsKey = 'haptics_enabled';
   static const String _soundKey = 'sound_enabled';
+  static const String _musicKey = 'music_enabled';
   static const String _claimedMilestonesKey = 'claimed_milestones';
   static const String _claimedWorldChestsKey = 'claimed_world_chests';
   static const String _boardSkinsKey = 'unlocked_board_skins';
@@ -39,6 +41,13 @@ class ProgressService {
   static const String _dailyChalWinsKey = 'daily_challenges_won';
   static const String _lastDailyChalDateKey = 'last_daily_challenge_date';
   static const String _claimedAchievementsKey = 'claimed_achievements';
+  static const String _dailyTasksDateKey = 'daily_tasks_date';
+  static const String _todayWinsKey = 'today_wins';
+  static const String _todayPlanksKey = 'today_planks';
+  static const String _todayMovesKey = 'today_moves';
+  static const String _todayStarsKey = 'today_stars';
+  static const String _todayDailyWonKey = 'today_daily_won';
+  static const String _claimedDailyTasksKey = 'claimed_daily_tasks';
 
   final Map<int, int> _stars = {};
   final Set<int> claimedMilestones = {};
@@ -46,6 +55,7 @@ class ProgressService {
   final Set<String> unlockedBoardSkins = {'classic'};
   final Set<String> unlockedScrewSkins = {'steel'};
   final Set<String> claimedAchievements = {};
+  final Set<String> claimedDailyTasks = {};
 
   int highestUnlockedLevel = 1;
   int currentLevelNumber = 1;
@@ -53,6 +63,7 @@ class ProgressService {
   int gems = 10;
   bool hapticsEnabled = true;
   bool soundEnabled = true;
+  bool musicEnabled = true;
   String selectedBoardSkin = 'classic';
   String selectedScrewSkin = 'steel';
   int dailyStreakDay = 0;
@@ -64,6 +75,55 @@ class ProgressService {
   int bestWinStreak = 0;
   int dailyChallengesWon = 0;
   String? lastDailyChallengeDate;
+
+  String? dailyTasksDate;
+  int todayWins = 0;
+  int todayPlanks = 0;
+  int todayMoves = 0;
+  int todayStars = 0;
+  int todayDailyWon = 0;
+
+  void _ensureTodayCounters() {
+    final today = _todayKey();
+    if (dailyTasksDate != today) {
+      dailyTasksDate = today;
+      todayWins = 0;
+      todayPlanks = 0;
+      todayMoves = 0;
+      todayStars = 0;
+      todayDailyWon = 0;
+      claimedDailyTasks.clear();
+    }
+  }
+
+  List<DailyTaskDef> get todaysTasks {
+    _ensureTodayCounters();
+    return getDailyTasksForDate(DateTime.now());
+  }
+
+  int progressForDailyTask(DailyTaskDef task) {
+    _ensureTodayCounters();
+    switch (task.type) {
+      case DailyTaskType.winLevels:
+        return todayWins;
+      case DailyTaskType.dropPlanks:
+        return todayPlanks;
+      case DailyTaskType.moveScrews:
+        return todayMoves;
+      case DailyTaskType.earnStars:
+        return todayStars;
+      case DailyTaskType.winDailyChallenge:
+        return todayDailyWon;
+    }
+  }
+
+  int get claimableDailyTaskCount => todaysTasks
+      .where(
+        (t) =>
+            !claimedDailyTasks.contains(t.id) &&
+            progressForDailyTask(t) >= t.target,
+      )
+      .length;
 
   bool get canPlayDailyChallengeToday => lastDailyChallengeDate != _todayKey();
 
@@ -86,7 +146,12 @@ class ProgressService {
 
   int get playerProfileLevel => (completedLevels ~/ 3) + 1;
 
-  bool isUnlocked(int levelNumber) => levelNumber <= highestUnlockedLevel;
+  /// Temporary testing flag to unlock all levels and worlds.
+  /// Set to `false` to restore normal sequential progression locking.
+  static const bool unlockAllLevelsForTesting = false;
+
+  bool isUnlocked(int levelNumber) =>
+      unlockAllLevelsForTesting || levelNumber <= highestUnlockedLevel;
 
   int starsForLevel(int levelNumber) => _stars[levelNumber] ?? 0;
 
@@ -130,6 +195,7 @@ class ProgressService {
       gems = prefs.getInt(_gemsKey) ?? 10;
       hapticsEnabled = prefs.getBool(_hapticsKey) ?? true;
       soundEnabled = prefs.getBool(_soundKey) ?? true;
+      musicEnabled = prefs.getBool(_musicKey) ?? true;
       selectedBoardSkin = prefs.getString(_selectedBoardSkinKey) ?? 'classic';
       selectedScrewSkin = prefs.getString(_selectedScrewSkinKey) ?? 'steel';
       dailyStreakDay = prefs.getInt(_dailyStreakKey) ?? 0;
@@ -144,6 +210,17 @@ class ProgressService {
       for (final a in prefs.getStringList(_claimedAchievementsKey) ?? const []) {
         claimedAchievements.add(a);
       }
+
+      dailyTasksDate = prefs.getString(_dailyTasksDateKey);
+      todayWins = prefs.getInt(_todayWinsKey) ?? 0;
+      todayPlanks = prefs.getInt(_todayPlanksKey) ?? 0;
+      todayMoves = prefs.getInt(_todayMovesKey) ?? 0;
+      todayStars = prefs.getInt(_todayStarsKey) ?? 0;
+      todayDailyWon = prefs.getInt(_todayDailyWonKey) ?? 0;
+      for (final t in prefs.getStringList(_claimedDailyTasksKey) ?? const []) {
+        claimedDailyTasks.add(t);
+      }
+      _ensureTodayCounters();
 
       for (final s in prefs.getStringList(_boardSkinsKey) ?? const []) {
         unlockedBoardSkins.add(s);
@@ -182,6 +259,9 @@ class ProgressService {
     final coinsEarned = isFirstClear ? (25 + stars * 10) : 10;
     final gemsEarned = (isFirstClear && levelNumber % 5 == 0) ? 2 : 0;
 
+    _ensureTodayCounters();
+    todayWins++;
+    todayStars += stars;
     coins += coinsEarned;
     gems += gemsEarned;
 
@@ -342,6 +422,14 @@ class ProgressService {
     } catch (_) {}
   }
 
+  Future<void> toggleMusic() async {
+    musicEnabled = !musicEnabled;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_musicKey, musicEnabled);
+    } catch (_) {}
+  }
+
   Future<void> setCurrentLevel(int levelNumber) async {
     currentLevelNumber = levelNumber < 1 ? 1 : levelNumber;
     try {
@@ -355,8 +443,11 @@ class ProgressService {
     required int moves,
     required bool won,
   }) async {
+    _ensureTodayCounters();
     totalPlanksDropped += planksDropped;
     totalScrewsMoved += moves;
+    todayPlanks += planksDropped;
+    todayMoves += moves;
     if (won) {
       currentWinStreak++;
       if (currentWinStreak > bestWinStreak) {
@@ -375,18 +466,42 @@ class ProgressService {
   }
 
   Future<({int coins, int gems})> recordDailyChallengeWin() async {
+    _ensureTodayCounters();
     lastDailyChallengeDate = _todayKey();
     dailyChallengesWon++;
+    todayDailyWon++;
     coins += 120;
     gems += 5;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_lastDailyChalDateKey, lastDailyChallengeDate!);
       await prefs.setInt(_dailyChalWinsKey, dailyChallengesWon);
+      await prefs.setInt(_todayDailyWonKey, todayDailyWon);
+      await prefs.setString(_dailyTasksDateKey, dailyTasksDate!);
       await prefs.setInt(_coinsKey, coins);
       await prefs.setInt(_gemsKey, gems);
     } catch (_) {}
     return (coins: 120, gems: 5);
+  }
+
+  Future<({int coins, int gems})?> claimDailyTask(DailyTaskDef task) async {
+    _ensureTodayCounters();
+    if (claimedDailyTasks.contains(task.id)) return null;
+    if (progressForDailyTask(task) < task.target) return null;
+    claimedDailyTasks.add(task.id);
+    coins += task.coinReward;
+    gems += task.gemReward;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_dailyTasksDateKey, dailyTasksDate!);
+      await prefs.setStringList(
+        _claimedDailyTasksKey,
+        claimedDailyTasks.toList(),
+      );
+      await prefs.setInt(_coinsKey, coins);
+      await prefs.setInt(_gemsKey, gems);
+    } catch (_) {}
+    return (coins: task.coinReward, gems: task.gemReward);
   }
 
   Future<int?> claimAchievement(AchievementDef def) async {

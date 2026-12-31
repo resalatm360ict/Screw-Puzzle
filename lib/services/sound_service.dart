@@ -6,7 +6,11 @@ import 'package:audioplayers/audioplayers.dart';
 /// Pure-Dart procedural PCM WAV sound synthesizer (no external audio assets).
 class SoundService {
   bool enabled = true;
+  bool musicEnabled = true;
   static const int _sampleRate = 22050;
+
+  AudioPlayer? _bgmPlayer;
+  Uint8List? _bgmWav;
 
   Uint8List? _unscrewWav;
   Uint8List? _screwInWav;
@@ -105,6 +109,48 @@ class SoundService {
       volume: 0.24,
     );
     _playBytes(_boosterWav!);
+  }
+
+  /// Starts a gentle synthesized acoustic marimba BGM loop.
+  Future<void> startMusic() async {
+    if (!musicEnabled) return;
+    try {
+      _bgmWav ??= _synthBgmLoop();
+      _bgmPlayer ??= AudioPlayer();
+      await _bgmPlayer!.setReleaseMode(ReleaseMode.loop);
+      await _bgmPlayer!.setVolume(0.35);
+      await _bgmPlayer!.play(BytesSource(_bgmWav!));
+    } catch (_) {}
+  }
+
+  Future<void> stopMusic() async {
+    try {
+      await _bgmPlayer?.stop();
+    } catch (_) {}
+  }
+
+  Future<void> setMusicEnabled(bool value) async {
+    musicEnabled = value;
+    if (value) {
+      await startMusic();
+    } else {
+      await stopMusic();
+    }
+  }
+
+  Uint8List _synthBgmLoop() {
+    // Calm Cmaj7 -> Am7 -> Fmaj7 -> G6 marimba arpeggio (16 notes, ~6.4s loop)
+    const freqs = [
+      261.63, 329.63, 392.00, 493.88,
+      220.00, 261.63, 329.63, 392.00,
+      174.61, 220.00, 261.63, 329.63,
+      196.00, 246.94, 293.66, 329.63,
+    ];
+    return _synthArpeggio(
+      freqs: freqs,
+      noteDuration: 0.40,
+      volume: 0.11,
+    );
   }
 
   Uint8List _synthSweep({

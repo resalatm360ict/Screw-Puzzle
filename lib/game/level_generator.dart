@@ -38,12 +38,12 @@ LevelDef getLevel(int levelNumber) {
   }
 
   // Reserve 4 completely unobstructed top empty holes on all generated levels
-  // so players always have plenty of parking room and never soft-lock.
+  // using globally unique IDs so they never collide with template hole IDs.
   final topHoles = <String, Offset>{
-    't1': const Offset(76, 52),
-    't2': const Offset(145, 52),
-    't3': const Offset(215, 52),
-    't4': const Offset(284, 52),
+    'empty_1': const Offset(76, 52),
+    'empty_2': const Offset(145, 52),
+    'empty_3': const Offset(215, 52),
+    'empty_4': const Offset(284, 52),
   };
 
   final templateIndex = (n + rng.nextInt(3)) % 8;
@@ -86,13 +86,44 @@ LevelDef getLevel(int levelNumber) {
   for (final ids in build.plankHoleLists) {
     if (ids.length < 2 || ids.length > 3) continue;
     if (!ids.every((id) => build.holes.containsKey(id))) continue;
+    if (!_isCollinear(ids, build.holes)) continue;
     final key = (List<String>.from(ids)..sort()).join('|');
     if (seenPinSets.contains(key)) continue;
+
+    // Reject if any new hole is too close (< 48px) to an existing hole.
+    var tooClose = false;
+    for (final id in ids) {
+      if (usedHoleIds.contains(id)) continue;
+      final p = build.holes[id]!;
+      for (final eid in usedHoleIds) {
+        if ((build.holes[eid]! - p).distance < 48.0) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) break;
+    }
+    if (tooClose) continue;
 
     final candidateAll = {...usedHoleIds, ...ids};
     if (_passesThroughUnrelatedHole(ids, build.holes, candidateAll, plankWidth)) {
       continue;
     }
+
+    // Bidirectional check: ensure no already-accepted plank crosses the new holes.
+    var blockedByExisting = false;
+    for (final existing in validSpecs) {
+      if (_passesThroughUnrelatedHole(
+        existing,
+        build.holes,
+        ids.toSet(),
+        plankWidth,
+      )) {
+        blockedByExisting = true;
+        break;
+      }
+    }
+    if (blockedByExisting) continue;
 
     seenPinSets.add(key);
     validSpecs.add(ids);
@@ -130,7 +161,7 @@ LevelDef getLevel(int levelNumber) {
         id: e.key,
         pos: e.value,
         hasScrew: false,
-        isLocked: hasKeyLock && e.key == 't4',
+        isLocked: hasKeyLock && e.key == 'empty_4',
       ),
     for (final id in usedHoleList)
       BoardHole(
@@ -156,6 +187,11 @@ LevelDef getLevel(int levelNumber) {
     final ids = validSpecs[i];
     final style = styles[(i + paletteOffset) % styles.length];
     final width = (32.0 - (validSpecs.length >= 12 ? 3.0 : 0.0));
+    final shape = (n >= 16 && ids.length == 2)
+        ? (i % 4 == 0
+            ? PlankShape.plate
+            : (i % 5 == 0 ? PlankShape.triangle : PlankShape.bar))
+        : PlankShape.bar;
     planks.add(
       PlankDef.fromHoles(
         id: 'p${i + 1}',
@@ -165,6 +201,7 @@ LevelDef getLevel(int levelNumber) {
         woodStyle: style,
         width: width,
         hasKey: hasKeyLock && i == validSpecs.length - 1,
+        shape: shape,
       ),
     );
   }
@@ -182,6 +219,24 @@ LevelDef getLevel(int levelNumber) {
     holes: holes,
     planks: planks,
   );
+}
+
+bool _isCollinear(List<String> ids, Map<String, Offset> allHoles) {
+  if (ids.length <= 2) return true;
+  final a = allHoles[ids.first]!;
+  final b = allHoles[ids.last]!;
+  final dx = b.dx - a.dx;
+  final dy = b.dy - a.dy;
+  final len = math.sqrt(dx * dx + dy * dy);
+  if (len < 1.0) return false;
+  for (var i = 1; i < ids.length - 1; i++) {
+    final p = allHoles[ids[i]]!;
+    final perp = ((p.dx - a.dx) * dy - (p.dy - a.dy) * dx).abs() / len;
+    if (perp > 2.0) return false;
+    final proj = ((p.dx - a.dx) * dx + (p.dy - a.dy) * dy) / len;
+    if (proj <= 0 || proj >= len) return false;
+  }
+  return true;
 }
 
 bool _passesThroughUnrelatedHole(
@@ -315,18 +370,19 @@ _TemplateBuild _buildTwinTowers(int target, math.Random rng) {
     ['r1', 'rm1', 'rb1'],
     ['l1', 'lm1', 'lb1'],
     ['r0', 'rm0', 'rb0'],
-    ['l0', 'r1'],
-    ['lb0', 'rb1'],
+    ['l0', 'l1'],
+    ['l1', 'r0'],
+    ['r0', 'r1'],
+    ['lb0', 'lb1'],
+    ['lb1', 'rb0'],
+    ['rb0', 'rb1'],
     ['lm0', 'lm1'],
     ['rm0', 'rm1'],
-    ['l0', 'lm1'],
-    ['r1', 'rm0'],
     ['lb0', 'lf0'],
     ['rb1', 'rf1'],
-    ['lf0', 'rf1'],
-    ['lm0', 'lb1'],
-    ['rm1', 'rb0'],
-    ['lm1', 'rm0'],
+    ['lf0', 'lf1'],
+    ['lf1', 'rf0'],
+    ['rf0', 'rf1'],
   ];
   if (rng.nextBool()) {
     planks.shuffle(rng);
@@ -381,18 +437,18 @@ _TemplateBuild _buildDiamondStar(int target, math.Random rng) {
 _TemplateBuild _buildGablePavilion(int target, math.Random rng) {
   const holes = {
     'apex': Offset(180, 130),
-    'rl': Offset(128, 178),
-    'rr': Offset(232, 178),
-    'el': Offset(66, 246),
-    'er': Offset(294, 246),
-    'ml': Offset(66, 330),
-    'mr': Offset(294, 330),
+    'rl': Offset(123, 185),
+    'rr': Offset(237, 185),
+    'el': Offset(66, 240),
+    'er': Offset(294, 240),
+    'ml': Offset(66, 326),
+    'mr': Offset(294, 326),
     'bl': Offset(66, 412),
     'br': Offset(294, 412),
-    'il': Offset(142, 260),
-    'ir': Offset(218, 260),
-    'xl': Offset(144, 330),
-    'xr': Offset(216, 330),
+    'il': Offset(142, 280),
+    'ir': Offset(218, 280),
+    'xl': Offset(144, 326),
+    'xr': Offset(216, 326),
     'bm1': Offset(144, 412),
     'bm2': Offset(216, 412),
   };
@@ -401,7 +457,8 @@ _TemplateBuild _buildGablePavilion(int target, math.Random rng) {
     ['el', 'ml', 'bl'],
     ['er', 'mr', 'br'],
     ['el', 'er'],
-    ['bl', 'bm1', 'br'],
+    ['bl', 'bm1'],
+    ['bm2', 'br'],
     ['apex', 'rl', 'el'],
     ['apex', 'rr', 'er'],
     ['rl', 'ir'],
@@ -413,7 +470,6 @@ _TemplateBuild _buildGablePavilion(int target, math.Random rng) {
     ['rl', 'rr'],
     ['ml', 'xl'],
     ['mr', 'xr'],
-    ['bm1', 'bm2'],
   ];
 
   return _TemplateBuild(
@@ -425,9 +481,9 @@ _TemplateBuild _buildGablePavilion(int target, math.Random rng) {
 
 _TemplateBuild _buildTrussBridge(int target, math.Random rng) {
   const holes = {
-    't0': Offset(70, 154),
-    't1': Offset(180, 154),
-    't2': Offset(290, 154),
+    'u0': Offset(70, 154),
+    'u1': Offset(180, 154),
+    'u2': Offset(290, 154),
     'm0': Offset(70, 282),
     'm1': Offset(180, 282),
     'm2': Offset(290, 282),
@@ -437,21 +493,21 @@ _TemplateBuild _buildTrussBridge(int target, math.Random rng) {
   };
 
   final planks = <List<String>>[
-    ['t0', 't1', 't2'],
+    ['u0', 'u1', 'u2'],
     ['m0', 'm1', 'm2'],
     ['b0', 'b1', 'b2'],
-    ['t0', 'm1'],
-    ['m1', 't2'],
+    ['u0', 'm1'],
+    ['m1', 'u2'],
     ['m0', 'b1'],
     ['b1', 'm2'],
-    ['t0', 'm0', 'b0'],
-    ['t2', 'm2', 'b2'],
-    ['t1', 'm0'],
-    ['t1', 'm2'],
+    ['u0', 'm0', 'b0'],
+    ['u2', 'm2', 'b2'],
+    ['u1', 'm0'],
+    ['u1', 'm2'],
     ['m1', 'b0'],
     ['m1', 'b2'],
-    ['t1', 'm1', 'b1'],
-    ['t0', 't1'],
+    ['u1', 'm1', 'b1'],
+    ['u0', 'u1'],
     ['b1', 'b2'],
   ];
 
@@ -520,8 +576,6 @@ _TemplateBuild _buildFortressFrame(int target, math.Random rng) {
     ['ibl', 'ibr'],
     ['itl', 'ibl'],
     ['itr', 'ibr'],
-    ['otl', 'mid', 'obr'],
-    ['otr', 'mid', 'obl'],
     ['itl', 'mid', 'ibr'],
     ['itr', 'mid', 'ibl'],
     ['otl', 'itl'],
@@ -576,11 +630,10 @@ _TemplateBuild _buildChevronLattice(int target, math.Random rng) {
   );
 }
 
-/// Generates a unique deterministic hard puzzle for the given calendar day.
+/// Generates a unique deterministic hard puzzle that changes every calendar day.
 LevelDef getDailyChallengeLevel(DateTime date) {
-  final seed = date.year * 10000 + date.month * 100 + date.day;
-  final rng = math.Random(seed);
-  final base = getLevel(25 + (rng.nextInt(30)));
+  final levelIndex = 30 + ((date.day * 7 + date.month * 13 + date.year) % 60);
+  final base = getLevel(levelIndex);
   final holes = base.holes.map((h) => h.copyWith()).toList();
   final occupied = holes.where((h) => h.hasScrew).toList();
   if (occupied.isNotEmpty) {

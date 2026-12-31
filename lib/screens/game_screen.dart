@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import '../game/level_generator.dart';
 import '../game/physics_engine.dart';
 import '../game/skins.dart';
+import '../services/ad_service.dart';
 import '../services/progress_service.dart';
 import '../services/sound_service.dart';
 import '../widgets/board_painter.dart';
@@ -122,20 +123,19 @@ class _GameScreenState extends State<GameScreen>
     setState(() {
       _endDialogShown = false;
       _lastElapsed = Duration.zero;
-      _controller.restart();
+      _controller.loadLevel(
+        widget.isDailyChallenge
+            ? getDailyChallengeLevel(DateTime.now())
+            : getLevel(_levelNumber),
+      );
     });
   }
 
   Offset _toVirtualPos(Offset localPosition, BoxConstraints constraints) {
-    final size = Size(constraints.maxWidth, constraints.maxHeight);
-    final scaleX = size.width / ScrewPuzzleController.boardWidth;
-    final scaleY = size.height / ScrewPuzzleController.boardHeight;
-    final scale = math.min(scaleX, scaleY);
-    final offsetX = (size.width - ScrewPuzzleController.boardWidth * scale) / 2;
-    final offsetY = (size.height - ScrewPuzzleController.boardHeight * scale) / 2;
-
-    final vx = (localPosition.dx - offsetX) / scale;
-    final vy = (localPosition.dy - offsetY) / scale;
+    final w = constraints.maxWidth <= 0 ? 1.0 : constraints.maxWidth;
+    final h = constraints.maxHeight <= 0 ? 1.0 : constraints.maxHeight;
+    final vx = (localPosition.dx / w) * ScrewPuzzleController.boardWidth;
+    final vy = (localPosition.dy / h) * ScrewPuzzleController.boardHeight;
     return Offset(vx, vy);
   }
 
@@ -245,6 +245,29 @@ class _GameScreenState extends State<GameScreen>
             ),
           ),
           const SizedBox(height: 18),
+          WoodenButton(
+            label: '2x COINS (+$coinsEarned)',
+            icon: Icons.play_circle_fill_rounded,
+            onPressed: () async {
+              final ok = await AdService.showRewardedAd(
+                ctx,
+                rewardLabel: '+$coinsEarned Bonus Coins',
+              );
+              if (ok) {
+                await widget.progress.addBonusCoins(coinsEarned);
+                if (mounted) setState(() {});
+              }
+              if (ctx.mounted) {
+                Navigator.of(ctx).pop();
+                if (widget.isDailyChallenge) {
+                  Navigator.of(context).pop();
+                } else {
+                  _loadLevel(_levelNumber + 1);
+                }
+              }
+            },
+          ),
+          const SizedBox(height: 10),
           if (widget.isDailyChallenge)
             WoodenButton(
               label: 'DONE',
@@ -273,6 +296,18 @@ class _GameScreenState extends State<GameScreen>
               _restart();
             },
           ),
+          if (!widget.isDailyChallenge) ...[
+            const SizedBox(height: 12),
+            WoodenButton(
+              label: 'HOME',
+              icon: Icons.home_rounded,
+              secondary: true,
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                Navigator.of(context).pop();
+              },
+            ),
+          ],
         ],
       ),
     );
@@ -293,6 +328,27 @@ class _GameScreenState extends State<GameScreen>
             color: const Color(0xFFE53935),
           ),
           const SizedBox(height: 16),
+          if (!byBomb) ...[
+            WoodenButton(
+              label: 'FREE +30s (AD)',
+              icon: Icons.play_circle_fill_rounded,
+              onPressed: () async {
+                final ok = await AdService.showRewardedAd(
+                  ctx,
+                  rewardLabel: '+30s Extra Time',
+                );
+                if (ok && ctx.mounted) {
+                  Navigator.of(ctx).pop();
+                  setState(() {
+                    _endDialogShown = false;
+                    _controller.remainingSeconds = 30.0;
+                    _controller.isLost = false;
+                  });
+                }
+              },
+            ),
+            const SizedBox(height: 10),
+          ],
           if (canBuyTime) ...[
             WoodenButton(
               label: '+30s TIME (50 COINS)',
@@ -512,6 +568,54 @@ class _GameScreenState extends State<GameScreen>
                           freezeSeconds: _controller.freezeSecondsRemaining,
                         ),
                       ),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEBD4A7),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: WoodTheme.border,
+                                width: 1.5,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.monetization_on_rounded,
+                                    color: Color(0xFFFFA000), size: 15),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '${widget.progress.coins}',
+                                  style: const TextStyle(
+                                    color: WoodTheme.textDark,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                const Icon(Icons.diamond_rounded,
+                                    color: Color(0xFFAB47BC), size: 14),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '${widget.progress.gems}',
+                                  style: const TextStyle(
+                                    color: WoodTheme.textDark,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                       if (_controller.isRemoveScrewMode) ...[
                         const SizedBox(height: 6),
                         Container(
@@ -540,38 +644,44 @@ class _GameScreenState extends State<GameScreen>
                       const SizedBox(height: 12),
                       // Main wooden puzzle board
                       Expanded(
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            return Listener(
-                              behavior: HitTestBehavior.opaque,
-                              onPointerDown: (e) => _controller.onPointerDown(
-                                _toVirtualPos(e.localPosition, constraints),
-                              ),
-                              onPointerMove: (e) => _controller.onPointerMove(
-                                _toVirtualPos(e.localPosition, constraints),
-                              ),
-                              onPointerUp: (e) => _controller.onPointerUp(
-                                _toVirtualPos(e.localPosition, constraints),
-                              ),
-                              onPointerCancel: (_) =>
-                                  _controller.onPointerCancel(),
-                              child: CustomPaint(
-                                size: Size(
-                                  constraints.maxWidth,
-                                  constraints.maxHeight,
-                                ),
-                                painter: BoardPainter(
-                                  controller: _controller,
-                                  boardSkin: boardSkinById(
-                                    widget.progress.selectedBoardSkin,
+                        child: Center(
+                          child: AspectRatio(
+                            aspectRatio: ScrewPuzzleController.boardWidth /
+                                ScrewPuzzleController.boardHeight,
+                            child: LayoutBuilder(
+                              builder: (context, constraints) {
+                                return Listener(
+                                  behavior: HitTestBehavior.opaque,
+                                  onPointerDown: (e) => _controller.onPointerDown(
+                                    _toVirtualPos(e.localPosition, constraints),
                                   ),
-                                  screwSkin: screwSkinById(
-                                    widget.progress.selectedScrewSkin,
+                                  onPointerMove: (e) => _controller.onPointerMove(
+                                    _toVirtualPos(e.localPosition, constraints),
                                   ),
-                                ),
-                              ),
-                            );
-                          },
+                                  onPointerUp: (e) => _controller.onPointerUp(
+                                    _toVirtualPos(e.localPosition, constraints),
+                                  ),
+                                  onPointerCancel: (_) =>
+                                      _controller.onPointerCancel(),
+                                  child: CustomPaint(
+                                    size: Size(
+                                      constraints.maxWidth,
+                                      constraints.maxHeight,
+                                    ),
+                                    painter: BoardPainter(
+                                      controller: _controller,
+                                      boardSkin: boardSkinById(
+                                        widget.progress.selectedBoardSkin,
+                                      ),
+                                      screwSkin: screwSkinById(
+                                        widget.progress.selectedScrewSkin,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
                         ),
                       ),
                       const SizedBox(height: 12),

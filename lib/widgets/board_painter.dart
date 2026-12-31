@@ -66,6 +66,7 @@ class BoardPainter extends CustomPainter {
     _drawActiveTransfer(canvas);
     _drawParticles(canvas);
     _drawLevel1Tutorial(canvas);
+    _drawHintArrow(canvas);
     _drawFloatingPopups(canvas);
 
     canvas.restore();
@@ -230,7 +231,10 @@ class BoardPainter extends CustomPainter {
       width: def.length,
       height: def.width,
     );
-    final rrect = RRect.fromRectAndRadius(rect, Radius.circular(def.width / 2));
+    final cornerR = def.shape == PlankShape.plate
+        ? 9.0
+        : (def.shape == PlankShape.triangle ? 6.0 : def.width / 2);
+    final rrect = RRect.fromRectAndRadius(rect, Radius.circular(cornerR));
 
     canvas.save();
     canvas.translate(plank.center.dx, plank.center.dy);
@@ -668,6 +672,44 @@ class BoardPainter extends CustomPainter {
       ..lineTo(tip.dx + 7, tip.dy - 9)
       ..close();
     canvas.drawPath(arrow, Paint()..color = const Color(0xFFFFCA28));
+  }
+
+  /// Smart Hint dotted golden arrow from suggested screw to target empty hole.
+  void _drawHintArrow(Canvas canvas) {
+    if (controller.hintTimer <= 0 ||
+        controller.hintHoleId == null ||
+        controller.hintTargetHoleId == null) {
+      return;
+    }
+    final src = controller.holeById(controller.hintHoleId!);
+    final dst = controller.holeById(controller.hintTargetHoleId!);
+    if (src == null || dst == null) return;
+
+    final a = src.pos;
+    final b = dst.pos;
+    final mid = Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2 - 28);
+    final dotPaint = Paint()..color = const Color(0xFFFFD54F);
+
+    const steps = 10;
+    final shift = (controller.elapsedTime * 2.5) % 1.0;
+    for (var i = 0; i < steps; i++) {
+      final t = ((i + shift) / steps).clamp(0.0, 1.0);
+      final inv = 1.0 - t;
+      final p = Offset(
+        inv * inv * a.dx + 2 * inv * t * mid.dx + t * t * b.dx,
+        inv * inv * a.dy + 2 * inv * t * mid.dy + t * t * b.dy,
+      );
+      canvas.drawCircle(p, 4.0, dotPaint);
+    }
+
+    canvas.drawCircle(
+      b,
+      20 + math.sin(controller.elapsedTime * 8.0) * 3.0,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.0
+        ..color = const Color(0xFF7CB342),
+    );
   }
 
   _WoodPalette _paletteFor(WoodStyle style) {
