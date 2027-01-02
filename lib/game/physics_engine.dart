@@ -55,6 +55,7 @@ class ScrewPuzzleController extends ChangeNotifier {
   int comboCount = 0;
   double comboWindowTimer = 0.0;
   bool lostByBomb = false;
+  double _woodHitCooldown = 0.0;
 
   double remainingSeconds = 60.0;
   bool isPaused = false;
@@ -92,6 +93,8 @@ class ScrewPuzzleController extends ChangeNotifier {
     currentLevel = level;
     holes = level.holes.map((h) => h.copyWith()).toList();
     planks = level.planks.map((p) => PlankState.fromDef(p)).toList();
+    _assignCollisionGroups();
+    _woodHitCooldown = 0.0;
 
     selectedHoleId = null;
     selectedLiftProgress = 0.0;
@@ -167,7 +170,6 @@ class ScrewPuzzleController extends ChangeNotifier {
         );
         _spawnSparkles(pos, 10, const Color(0xFF81D4FA));
         sound?.playBooster();
-        if (hapticsEnabled) HapticFeedback.mediumImpact();
         notifyListeners();
         return true;
       }
@@ -191,7 +193,6 @@ class ScrewPuzzleController extends ChangeNotifier {
     if (isWon || isLost) return;
     freezeSecondsRemaining = math.max(freezeSecondsRemaining, seconds);
     sound?.playBooster();
-    if (hapticsEnabled) HapticFeedback.mediumImpact();
     notifyListeners();
   }
 
@@ -355,7 +356,6 @@ class ScrewPuzzleController extends ChangeNotifier {
           const Color(0xFF4FC3F7),
         );
         sound?.playBlocked();
-        if (hapticsEnabled) HapticFeedback.mediumImpact();
         notifyListeners();
         return;
       }
@@ -369,7 +369,6 @@ class ScrewPuzzleController extends ChangeNotifier {
         hintHoleId = null;
         hintTimer = 0.0;
         sound?.playUnscrew();
-        if (hapticsEnabled) HapticFeedback.lightImpact();
       }
       notifyListeners();
       return;
@@ -408,7 +407,6 @@ class ScrewPuzzleController extends ChangeNotifier {
     movesCount++;
     _spawnSparkles(hole.pos, 14, const Color(0xFFFFAB91));
     sound?.playBooster();
-    if (hapticsEnabled) HapticFeedback.heavyImpact();
     onScrewRemovedByBooster?.call();
     notifyListeners();
   }
@@ -487,7 +485,6 @@ class ScrewPuzzleController extends ChangeNotifier {
     selectedHoleId = null;
     selectedLiftProgress = 0.0;
     sound?.playScrewIn();
-    if (hapticsEnabled) HapticFeedback.mediumImpact();
     notifyListeners();
   }
 
@@ -512,7 +509,6 @@ class ScrewPuzzleController extends ChangeNotifier {
     blockedHoleId = null;
     blockedShakeTimer = 0.0;
     isRemoveScrewMode = false;
-    if (hapticsEnabled) HapticFeedback.lightImpact();
     notifyListeners();
   }
 
@@ -630,7 +626,120 @@ class ScrewPuzzleController extends ChangeNotifier {
       dirty = true;
     }
 
-    // Advance plank physics.
+    if (_woodHitCooldown > 0) {
+      _woodHitCooldown = math.max(0.0, _woodHitCooldown - dt);
+    }
+
+    // Advance plank physics in 3 sub-steps for crisp, stable collisions.
+    const subSteps = 3;
+    final subDt = dt / subSteps;
+    for (var s = 0; s < subSteps; s++) {
+      if (_stepPlankPhysics(subDt)) {
+        dirty = true;
+      }
+    }
+
+    // Check off-board removal (bottom or left/right sides).
+    for (final plank in planks) {
+      if (plank.removed || plank.attachedPins.isNotEmpty) continue;
+      if (plank.center.dy > boardHeight + 140 ||
+          plank.center.dx < -150 ||
+          plank.center.dx > boardWidth + 150) {
+        plank.removed = true;
+        planksDropped++;
+        comboCount++;
+        comboWindowTimer = 2.4;
+        screenShakeTimer = 0.16;
+        _spawnSparkles(
+          Offset(plank.center.dx.clamp(40, boardWidth - 40), boardHeight - 20),
+          12,
+          const Color(0xFFFFD54F),
+        );
+        if (comboCount >= 2) {
+          _spawnPopup(
+            const Offset(boardWidth / 2, 118),
+            'COMBO x$comboCount!',
+            const Color(0xFFFFCA28),
+          );
+        }
+        if (plank.def.hasKey) {
+          for (final h in holes) {
+            if (h.isLocked) {
+              h.isLocked = false;
+              _spawnSparkles(h.pos, 14, const Color(0xFFFFF176));
+              _spawnPopup(
+                h.pos + const Offset(0, -20),
+                'UNLOCKED!',
+                const Color(0xFFFFD54F),
+              );
+            }
+          }
+          sound?.playChest();
+        }
+        dirty = true;
+      }
+    }
+
+    // Check win condition.
+    if (!isWon && planks.isNotEmpty && planks.every((p) => p.removed)) {
+      isWon = true;
+      sound?.playWin();
+      dirty = true;
+    }
+
+    if (dirty || !isWon && !isLost) {
+      notifyListeners();
+    }
+  }
+
+  /// Assigns greedy graph-coloring collision groups so initially overlapping
+  /// planks never explode at spawn, while non-overlapping planks collide solidly.
+  void _assignCollisionGroups() {
+    for (var i = 0; i < planks.length; i++) {
+      final a = planks[i];
+      var group = 0;
+      while (true) {
+        var overlaps = false;
+        for (var j = 0; j < i; j++) {
+          final b = planks[j];
+          if (b.collisionGroup != group) continue;
+          if (_planksOverlap(a, b, margin: -1.5)) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (!overlaps) {
+          a.collisionGroup = group;
+          break;
+        }
+        group++;
+      }
+    }
+  }
+
+  ({Offset p1, Offset p2, double radius}) _capsuleOf(PlankState p) {
+    final halfSpan = math.max(0.0, (p.def.length - p.def.width) / 2.0);
+    final cosA = math.cos(p.angle);
+    final sinA = math.sin(p.angle);
+    final d = Offset(halfSpan * cosA, halfSpan * sinA);
+    return (
+      p1: p.center - d,
+      p2: p.center + d,
+      radius: p.def.width / 2.0,
+    );
+  }
+
+  bool _planksOverlap(PlankState a, PlankState b, {double margin = 0.0}) {
+    final cA = _capsuleOf(a);
+    final cB = _capsuleOf(b);
+    final cp = _closestPointsOnSegments(cA.p1, cA.p2, cB.p1, cB.p2);
+    final dist = (cp.pA - cp.pB).distance;
+    return dist < cA.radius + cB.radius + margin;
+  }
+
+  bool _stepPlankPhysics(double subDt) {
+    var moved = false;
+
     for (final plank in planks) {
       if (plank.removed) continue;
 
@@ -644,17 +753,15 @@ class ScrewPuzzleController extends ChangeNotifier {
         if (pinHole != null) {
           final localX = entry.value;
           final cosA = math.cos(plank.angle);
-          final sinA = math.sin(plank.angle);
           final rX = -localX * cosA;
-
           final len = plank.def.length;
           final wid = plank.def.width;
           final inertia = (len * len + wid * wid) / 12.0 + localX * localX;
           final torque = gravity * rX;
           final alpha = torque / inertia;
 
-          plank.omega = (plank.omega + alpha * dt) * math.exp(-2.4 * dt);
-          plank.angle += plank.omega * dt;
+          plank.omega = (plank.omega + alpha * subDt) * math.exp(-2.4 * subDt);
+          plank.angle += plank.omega * subDt;
 
           final newCos = math.cos(plank.angle);
           final newSin = math.sin(plank.angle);
@@ -662,67 +769,235 @@ class ScrewPuzzleController extends ChangeNotifier {
             pinHole.pos.dx - localX * newCos,
             pinHole.pos.dy - localX * newSin,
           );
+
+          // Collide swinging 1-pin plank against same-group planks.
+          for (final other in planks) {
+            if (other == plank ||
+                other.removed ||
+                other.collisionGroup != plank.collisionGroup) {
+              continue;
+            }
+            final cA = _capsuleOf(plank);
+            final cB = _capsuleOf(other);
+            final cp = _closestPointsOnSegments(cA.p1, cA.p2, cB.p1, cB.p2);
+            final diff = cp.pA - cp.pB;
+            final dist = diff.distance;
+            final minDist = cA.radius + cB.radius;
+            if (dist < minDist) {
+              final n = dist > 0.001
+                  ? Offset(diff.dx / dist, diff.dy / dist)
+                  : const Offset(0, -1);
+              final pen = minDist - dist;
+              final rPin = cp.pA - pinHole.pos;
+              final cross = rPin.dx * n.dy - rPin.dy * n.dx;
+              final dTheta =
+                  (cross.abs() > 1.0 ? (pen / cross).clamp(-0.18, 0.18) : 0.0);
+              plank.angle += dTheta;
+              plank.omega *= -0.20;
+              final c2 = math.cos(plank.angle);
+              final s2 = math.sin(plank.angle);
+              plank.center = Offset(
+                pinHole.pos.dx - localX * c2,
+                pinHole.pos.dy - localX * s2,
+              );
+              moved = true;
+            }
+          }
+
           if (plank.omega.abs() > 0.002 || alpha.abs() > 0.01) {
-            dirty = true;
+            moved = true;
           }
         }
       } else {
-        plank.vy += gravity * dt;
+        // Free-falling 0-pin plank with rigid-body collisions.
+        plank.vy += gravity * subDt;
+        plank.vx *= math.exp(-0.25 * subDt);
+        plank.omega *= math.exp(-0.35 * subDt);
         plank.center = Offset(
-          plank.center.dx + plank.vx * dt,
-          plank.center.dy + plank.vy * dt,
+          plank.center.dx + plank.vx * subDt,
+          plank.center.dy + plank.vy * subDt,
         );
-        plank.angle += plank.omega * dt;
-        dirty = true;
+        plank.angle += plank.omega * subDt;
+        moved = true;
 
-        if (plank.center.dy > boardHeight + 140) {
-          plank.removed = true;
-          planksDropped++;
-          comboCount++;
-          comboWindowTimer = 2.4;
-          screenShakeTimer = 0.16;
-          sound?.playPlankDrop();
-          _spawnSparkles(
-            Offset(plank.center.dx.clamp(40, boardWidth - 40), boardHeight - 20),
-            12,
-            const Color(0xFFFFD54F),
-          );
-          if (comboCount >= 2) {
-            _spawnPopup(
-              const Offset(boardWidth / 2, 118),
-              'COMBO x$comboCount!',
-              const Color(0xFFFFCA28),
-            );
+        // 1) Wood-on-Wood collision against same-group planks.
+        for (final other in planks) {
+          if (other == plank ||
+              other.removed ||
+              other.collisionGroup != plank.collisionGroup) {
+            continue;
           }
-          if (plank.def.hasKey) {
-            for (final h in holes) {
-              if (h.isLocked) {
-                h.isLocked = false;
-                _spawnSparkles(h.pos, 14, const Color(0xFFFFF176));
-                _spawnPopup(
-                  h.pos + const Offset(0, -20),
-                  'UNLOCKED!',
-                  const Color(0xFFFFD54F),
-                );
-              }
-            }
-            sound?.playChest();
-          }
+          _resolvePlankVsPlank(plank, other);
+        }
+
+        // 2) Screw-Peg collision against occupied screws not originally pinning this plank.
+        for (final hole in holes) {
+          if (!hole.hasScrew) continue;
+          if (plank.def.initialHoleIds.contains(hole.id)) continue;
+          _resolvePlankVsScrew(plank, hole.pos);
         }
       }
     }
 
-    // Check win condition.
-    if (!isWon && planks.isNotEmpty && planks.every((p) => p.removed)) {
-      isWon = true;
-      sound?.playWin();
-      if (hapticsEnabled) HapticFeedback.heavyImpact();
-      dirty = true;
+    return moved;
+  }
+
+  void _resolvePlankVsPlank(PlankState a, PlankState b) {
+    final cA = _capsuleOf(a);
+    final cB = _capsuleOf(b);
+    final cp = _closestPointsOnSegments(cA.p1, cA.p2, cB.p1, cB.p2);
+    final diff = cp.pA - cp.pB;
+    final dist = diff.distance;
+    final minDist = cA.radius + cB.radius;
+    if (dist >= minDist) return;
+
+    final n = dist > 0.001
+        ? Offset(diff.dx / dist, diff.dy / dist)
+        : const Offset(0, -1);
+    final pen = minDist - dist;
+    final bStatic = b.attachedPins.isNotEmpty;
+
+    if (bStatic) {
+      a.center = a.center + n * pen;
+    } else {
+      a.center = a.center + n * (pen * 0.5);
+      b.center = b.center - n * (pen * 0.5);
     }
 
-    if (dirty || !isWon && !isLost) {
-      notifyListeners();
+    final rA = cp.pA - a.center;
+    final vA = Offset(
+      a.vx - a.omega * rA.dy,
+      a.vy + a.omega * rA.dx,
+    );
+    final vn = vA.dx * n.dx + vA.dy * n.dy;
+    if (vn >= 0) return;
+
+    final len = a.def.length;
+    final wid = a.def.width;
+    final invI = 12.0 / (len * len + wid * wid);
+    final rCrossN = rA.dx * n.dy - rA.dy * n.dx;
+    final e = vn < -180 ? 0.25 : 0.05;
+    final denom = (bStatic ? 1.0 : 2.0) + rCrossN * rCrossN * invI;
+    final j = -(1.0 + e) * vn / denom;
+
+    a.vx += j * n.dx;
+    a.vy += j * n.dy;
+    a.omega += j * rCrossN * invI;
+
+    // Tangential sliding friction so angled hits glide off smoothly.
+    final t = Offset(-n.dy, n.dx);
+    final vt = vA.dx * t.dx + vA.dy * t.dy;
+    const mu = 0.20;
+    final jt = (-vt / denom).clamp(-mu * j, mu * j);
+    a.vx += jt * t.dx;
+    a.vy += jt * t.dy;
+
+    if (!bStatic) {
+      b.vx -= j * n.dx * 0.5;
+      b.vy -= j * n.dy * 0.5;
     }
+
+    if (vn < -160 && _woodHitCooldown <= 0) {
+      _woodHitCooldown = 0.12;
+      sound?.playWoodHit();
+      _spawnSparkles(cp.pA, 4, const Color(0xFFE6C280));
+    }
+  }
+
+  void _resolvePlankVsScrew(PlankState a, Offset screwPos) {
+    final cA = _capsuleOf(a);
+    final pA = _closestPointOnSegment(cA.p1, cA.p2, screwPos);
+    final diff = pA - screwPos;
+    final dist = diff.distance;
+    const screwRadius = 11.0;
+    final minDist = cA.radius + screwRadius;
+    if (dist >= minDist) return;
+
+    final n = dist > 0.001
+        ? Offset(diff.dx / dist, diff.dy / dist)
+        : const Offset(0, -1);
+    final pen = minDist - dist;
+    a.center = a.center + n * pen;
+
+    final rA = pA - a.center;
+    final vA = Offset(
+      a.vx - a.omega * rA.dy,
+      a.vy + a.omega * rA.dx,
+    );
+    final vn = vA.dx * n.dx + vA.dy * n.dy;
+    if (vn >= 0) return;
+
+    final len = a.def.length;
+    final wid = a.def.width;
+    final invI = 12.0 / (len * len + wid * wid);
+    final rCrossN = rA.dx * n.dy - rA.dy * n.dx;
+    final denom = 1.0 + rCrossN * rCrossN * invI;
+    final j = -(1.0 + 0.22) * vn / denom;
+
+    a.vx += j * n.dx;
+    a.vy += j * n.dy;
+    a.omega += j * rCrossN * invI;
+
+    final t = Offset(-n.dy, n.dx);
+    final vt = vA.dx * t.dx + vA.dy * t.dy;
+    final jt = (-vt / denom).clamp(-0.12 * j, 0.12 * j);
+    a.vx += jt * t.dx;
+    a.vy += jt * t.dy;
+  }
+
+  Offset _closestPointOnSegment(Offset a, Offset b, Offset p) {
+    final ab = b - a;
+    final lenSq = ab.dx * ab.dx + ab.dy * ab.dy;
+    if (lenSq < 1e-6) return a;
+    final t = (((p.dx - a.dx) * ab.dx + (p.dy - a.dy) * ab.dy) / lenSq)
+        .clamp(0.0, 1.0);
+    return Offset(a.dx + ab.dx * t, a.dy + ab.dy * t);
+  }
+
+  ({Offset pA, Offset pB}) _closestPointsOnSegments(
+    Offset a1,
+    Offset a2,
+    Offset b1,
+    Offset b2,
+  ) {
+    final d1 = a2 - a1;
+    final d2 = b2 - b1;
+    final r = a1 - b1;
+    final a = d1.dx * d1.dx + d1.dy * d1.dy;
+    final e = d2.dx * d2.dx + d2.dy * d2.dy;
+    final f = d2.dx * r.dx + d2.dy * r.dy;
+
+    double s = 0.0;
+    double t = 0.0;
+    if (a <= 1e-6 && e <= 1e-6) {
+      return (pA: a1, pB: b1);
+    }
+    if (a <= 1e-6) {
+      t = (f / e).clamp(0.0, 1.0);
+    } else {
+      final c = d1.dx * r.dx + d1.dy * r.dy;
+      if (e <= 1e-6) {
+        s = (-c / a).clamp(0.0, 1.0);
+      } else {
+        final b = d1.dx * d2.dx + d1.dy * d2.dy;
+        final denom = a * e - b * b;
+        if (denom != 0.0) {
+          s = ((b * f - c * e) / denom).clamp(0.0, 1.0);
+        }
+        t = (b * s + f) / e;
+        if (t < 0.0) {
+          t = 0.0;
+          s = (-c / a).clamp(0.0, 1.0);
+        } else if (t > 1.0) {
+          t = 1.0;
+          s = ((b - c) / a).clamp(0.0, 1.0);
+        }
+      }
+    }
+    return (
+      pA: Offset(a1.dx + d1.dx * s, a1.dy + d1.dy * s),
+      pB: Offset(b1.dx + d2.dx * t, b1.dy + d2.dy * t),
+    );
   }
 
   void _spawnPopup(Offset pos, String text, Color color) {

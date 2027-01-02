@@ -128,6 +128,7 @@ class PlankState {
   final Map<String, double> attachedPins; // boardHoleId -> localHoleX
   bool removed;
   double opacity;
+  int collisionGroup;
 
   PlankState({
     required this.def,
@@ -139,6 +140,7 @@ class PlankState {
     required this.attachedPins,
     this.removed = false,
     this.opacity = 1.0,
+    this.collisionGroup = 0,
   });
 
   factory PlankState.fromDef(PlankDef def) {
@@ -165,6 +167,7 @@ class PlankState {
       attachedPins: Map<String, double>.from(attachedPins),
       removed: removed,
       opacity: opacity,
+      collisionGroup: collisionGroup,
     );
   }
 }

@@ -409,5 +409,30 @@ void main() {
       }
       expect(shapes.length, greaterThanOrEqualTo(2));
     });
+
+    test('wood-on-wood collision blocks top plank on lower pinned plank', () {
+      final ctrl = ScrewPuzzleController(kLevels[0]);
+      final p1 = ctrl.planks[0]; // top plank (a1, a2)
+      final p2 = ctrl.planks[1]; // lower plank (b1, b2)
+
+      expect(p1.collisionGroup, equals(p2.collisionGroup));
+
+      // Unscrew ONLY top plank p1 while p2 stays pinned below it
+      ctrl.onPointerDown(ctrl.holeById('a1')!.pos);
+      ctrl.onPointerDown(ctrl.holeById('t1')!.pos);
+      for (var i = 0; i < 10; i++) {
+        ctrl.tick(0.02);
+      }
+      ctrl.onPointerDown(ctrl.holeById('a2')!.pos);
+      ctrl.onPointerDown(ctrl.holeById('t2')!.pos);
+
+      for (var i = 0; i < 60; i++) {
+        ctrl.tick(0.02);
+      }
+
+      // p1 should be resting on p2 instead of passing straight through
+      expect(p1.removed, isFalse);
+      expect(p1.center.dy, lessThan(p2.center.dy));
+    });
   });
 }

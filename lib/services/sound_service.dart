@@ -16,6 +16,7 @@ class SoundService {
   Uint8List? _screwInWav;
   Uint8List? _blockedWav;
   Uint8List? _dropWav;
+  Uint8List? _woodHitWav;
   Uint8List? _winWav;
   Uint8List? _loseWav;
   Uint8List? _chestWav;
@@ -65,13 +66,17 @@ class SoundService {
   }
 
   void playPlankDrop() {
-    _dropWav ??= _synthSweep(
-      startFreq: 240,
-      endFreq: 75,
-      durationSec: 0.18,
-      volume: 0.35,
+    // Intentionally silent (removed low bass drop sound per user preference).
+  }
+
+  void playWoodHit() {
+    _woodHitWav ??= _synthSweep(
+      startFreq: 780,
+      endFreq: 620,
+      durationSec: 0.025,
+      volume: 0.09,
     );
-    _playBytes(_dropWav!);
+    _playBytes(_woodHitWav!);
   }
 
   void playWin() {
@@ -118,7 +123,7 @@ class SoundService {
       _bgmWav ??= _synthBgmLoop();
       _bgmPlayer ??= AudioPlayer();
       await _bgmPlayer!.setReleaseMode(ReleaseMode.loop);
-      await _bgmPlayer!.setVolume(0.35);
+      await _bgmPlayer!.setVolume(0.20);
       await _bgmPlayer!.play(BytesSource(_bgmWav!));
     } catch (_) {}
   }
@@ -139,18 +144,28 @@ class SoundService {
   }
 
   Uint8List _synthBgmLoop() {
-    // Calm Cmaj7 -> Am7 -> Fmaj7 -> G6 marimba arpeggio (16 notes, ~6.4s loop)
-    const freqs = [
-      261.63, 329.63, 392.00, 493.88,
-      220.00, 261.63, 329.63, 392.00,
-      174.61, 220.00, 261.63, 329.63,
-      196.00, 246.94, 293.66, 329.63,
-    ];
-    return _synthArpeggio(
-      freqs: freqs,
-      noteDuration: 0.40,
-      volume: 0.11,
-    );
+    // Whisper-soft, seamless ambient chord pad (no beats, no sharp attacks).
+    const durationSec = 8.0;
+    final total = (_sampleRate * durationSec).round();
+    final data = Int16List(total);
+
+    const chordA = [261.63, 329.63, 392.00, 493.88]; // Cmaj7
+    const chordB = [174.61, 220.00, 261.63, 329.63]; // Fmaj7
+
+    for (var i = 0; i < total; i++) {
+      final u = i / total; // 0..1 seamless loop phase
+      // Smooth crossfade between chord A and chord B with cosine window
+      final blend = 0.5 - 0.5 * math.cos(2 * math.pi * u);
+      var sample = 0.0;
+      for (var k = 0; k < chordA.length; k++) {
+        final t = i / _sampleRate;
+        sample += math.sin(2 * math.pi * chordA[k] * t) * (1.0 - blend);
+        sample += math.sin(2 * math.pi * chordB[k] * t) * blend;
+      }
+      sample = (sample / chordA.length) * 0.06;
+      data[i] = (sample * 32767).round().clamp(-32767, 32767);
+    }
+    return _wrapWav(data);
   }
 
   Uint8List _synthSweep({

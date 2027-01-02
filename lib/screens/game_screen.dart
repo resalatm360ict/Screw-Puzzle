@@ -296,18 +296,6 @@ class _GameScreenState extends State<GameScreen>
               _restart();
             },
           ),
-          if (!widget.isDailyChallenge) ...[
-            const SizedBox(height: 12),
-            WoodenButton(
-              label: 'HOME',
-              icon: Icons.home_rounded,
-              secondary: true,
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                Navigator.of(context).pop();
-              },
-            ),
-          ],
         ],
       ),
     );
